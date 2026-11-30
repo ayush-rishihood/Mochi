@@ -11,10 +11,10 @@ export function isSupabaseConfigured() {
 }
 
 function getHeaders(extra = {}) {
-  const key = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY;
+  const key = String(process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
   return {
     apikey: key,
-    Authorization: `Bearer ${key}`,
+    ...(key.startsWith('eyJ') ? { Authorization: `Bearer ${key}` } : {}),
     'Content-Type': 'application/json',
     ...extra,
   };
