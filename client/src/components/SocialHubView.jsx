@@ -54,6 +54,8 @@ export default function SocialHubView({
   // Private chat state
   const [conversations, setConversations] = useState([]);
   const [activeFriend, setActiveFriend] = useState(null);
+  const activeFriendRef = useRef(activeFriend);
+  activeFriendRef.current = activeFriend;
   const [privateMessages, setPrivateMessages] = useState([]);
   const [privateInput, setPrivateInput] = useState('');
   const [loadingChat, setLoadingChat] = useState(false);
@@ -97,11 +99,11 @@ export default function SocialHubView({
       setConversations(merged);
       const unreadSum = merged.reduce((s, c) => s + (c.unreadCount || 0), 0);
       onClearUnread?.(unreadSum);
-      if (!activeFriend && merged.length > 0) {
-        setActiveFriend(merged[0].friend);
+      if (merged.length > 0) {
+        setActiveFriend((prev) => prev || merged[0].friend);
       }
     } catch {}
-  }, [activeFriend, user?.id, onClearUnread]);
+  }, [user?.id, onClearUnread]);
 
   const loadPrivateMessages = useCallback(async (friendId) => {
     if (!friendId) return;
@@ -111,14 +113,17 @@ export default function SocialHubView({
       const convId = res.conversationId;
       await markLocalConversationRead(user?.id, convId);
       const localMsgs = await getLocalPrivateMessages(user?.id, convId);
+      if (activeFriendRef.current?.id !== friendId) return;
       setPrivateMessages(localMsgs);
       loadConversations();
     } catch (err) {
-      setErrorMsg(err.message || 'Could not load conversation');
+      if (activeFriendRef.current?.id === friendId) {
+        setErrorMsg(err.message || 'Could not load conversation');
+      }
     } finally {
       setLoadingChat(false);
     }
-  }, [user?.id]);
+  }, [user?.id, loadConversations]);
 
   const loadCommunity = useCallback(async () => {
     try {
