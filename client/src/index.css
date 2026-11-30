@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='sakura'] {
+  --bg-base: #fdf8f6;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f7ebeb;
+  --bg-card: rgba(255, 252, 250, 0.88);
+  --border: rgba(200, 125, 135, 0.22);
+  --border-strong: rgba(139, 38, 62, 0.34);
+  --text-primary: #2b141a;
+  --text-secondary: #6e4b53;
+  --text-muted: #9a7a82;
+  --accent: #8b263e;
+  --accent-hover: #731d32;
+  --accent-soft: #f5dde1;
+  --accent-rose: #c87d87;
+  --accent-fg: #ffffff;
+  --ring-track: #f1dfe2;
+  --success: #2a7a5c;
+  --warning: #b45309;
+  --shadow-card: 0 8px 30px -12px rgba(139, 38, 62, 0.1);
+  --font-display: 'Cormorant Garamond', Georgia, serif;
+}
+
+[data-theme='crimson'] {
+  --bg-base: #070709;
+  --bg-elevated: #111115;
+  --bg-subtle: #18181e;
+  --bg-card: rgba(17, 17, 22, 0.9);
+  --border: rgba(225, 29, 72, 0.16);
+  --border-strong: rgba(225, 29, 72, 0.38);
+  --text-primary: #f5f2f3;
+  --text-secondary: #a89ca0;
+  --text-muted: #6e6368;
+  --accent: #c9182b;
+  --accent-hover: #e11d48;
+  --accent-soft: rgba(201, 24, 43, 0.16);
+  --accent-rose: #e11d48;
+  --accent-fg: #ffffff;
+  --ring-track: #261418;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --shadow-card: 0 12px 36px -14px rgba(0, 0, 0, 0.75);
+  --font-display: 'Inter', system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    transition: background-color 0.25s ease, color 0.2s ease;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-timer {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.surface-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+.sakura-backdrop {
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(244, 210, 218, 0.45) 0%, transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(200, 125, 135, 0.16) 0%, transparent 42%);
+}
+
+.crimson-backdrop {
+  background-image:
+    radial-gradient(circle at 15% 12%, rgba(140, 15, 35, 0.18) 0%, transparent 45%),
+    radial-gradient(circle at 85% 88%, rgba(76, 5, 25, 0.22) 0%, transparent 48%);
+}

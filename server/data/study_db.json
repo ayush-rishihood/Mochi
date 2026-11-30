@@ -1,0 +1,134 @@
+{
+  "users": [],
+  "friendships": [],
+  "friendRequests": [],
+  "conversations": [
+    {
+      "id": "conv_user_339cd7ec-a_user_89fd1835-5",
+      "userAId": "user_339cd7ec-a",
+      "userBId": "user_89fd1835-5",
+      "createdAt": "2026-11-30T18:05:37.652Z",
+      "lastMessageAt": "2026-11-30T18:05:37.652Z"
+    },
+    {
+      "id": "conv_user_00d1936b-3_user_6e9dadcd-6",
+      "userAId": "user_00d1936b-3",
+      "userBId": "user_6e9dadcd-6",
+      "createdAt": "2026-11-30T18:05:37.667Z",
+      "lastMessageAt": "2026-11-30T18:05:37.667Z"
+    },
+    {
+      "id": "conv_user_388c53d6-b_user_41ebccac-9",
+      "userAId": "user_388c53d6-b",
+      "userBId": "user_41ebccac-9",
+      "createdAt": "2026-11-30T18:07:41.927Z",
+      "lastMessageAt": "2026-11-30T18:07:41.927Z"
+    },
+    {
+      "id": "conv_user_0a9c3cdb-e_user_79599310-7",
+      "userAId": "user_0a9c3cdb-e",
+      "userBId": "user_79599310-7",
+      "createdAt": "2026-11-30T18:07:41.944Z",
+      "lastMessageAt": "2026-11-30T18:07:41.944Z"
+    },
+    {
+      "id": "conv_user_31a45256-d_user_fa3e8e68-7",
+      "userAId": "user_31a45256-d",
+      "userBId": "user_fa3e8e68-7",
+      "createdAt": "2026-11-30T18:08:43.400Z",
+      "lastMessageAt": "2026-11-30T18:08:43.400Z"
+    },
+    {
+      "id": "conv_user_3c7b344a-0_user_6678c39c-f",
+      "userAId": "user_3c7b344a-0",
+      "userBId": "user_6678c39c-f",
+      "createdAt": "2026-11-30T18:08:43.420Z",
+      "lastMessageAt": "2026-11-30T18:08:43.420Z"
+    }
+  ],
+  "privateMessages": [],
+  "communityMessages": [],
+  "communities": [],
+  "communityMemberships": [],
+  "communityInvitations": [],
+  "userBlocks": [],
+  "moderationReports": [],
+  "livePresence": {
+    "user_demo_student": {
+      "userId": "user_demo_student",
+      "isStudying": true,
+      "isOnBreak": false,
+      "location": "Library",
+      "customLocation": "",
+      "subjectName": "General Study",
+      "mode": "pomodoro",
+      "startedAt": "2026-11-30T18:16:29.777Z",
+      "updatedAt": "2026-11-30T18:22:42.667Z"
+    }
+  },
+  "subjects": [],
+  "topics": [],
+  "techniques": [],
+  "sessions": [
+    {
+      "id": "sess_01348ba8-9",
+      "clientSessionId": "cs_1796059650299_dxfwsl",
+      "userId": "user_demo_student",
+      "subjectId": null,
+      "subjectName": "General Study",
+      "mode": "pomodoro",
+      "techniqueName": "Classic Pomodoro",
+      "location": "Library",
+      "startedAt": "2026-11-30T17:27:30.299Z",
+      "endedAt": "2026-11-30T18:16:27.611Z",
+      "grossActiveSeconds": 2937,
+      "initialVerifiedStudySeconds": 2621,
+      "verifiedStudySeconds": 2621,
+      "verifiedBreakSeconds": 316,
+      "breaks": [
+        {
+          "id": "brk_1796061650663",
+          "startedAt": "2026-11-30T17:55:50.575Z",
+          "endedAt": "2026-11-30T18:00:50.663Z",
+          "durationSeconds": 300,
+          "isManual": false
+        },
+        {
+          "id": "brk_1796061666993",
+          "startedAt": "2026-11-30T18:01:02.293Z",
+          "endedAt": "2026-11-30T18:01:06.993Z",
+          "durationSeconds": 5,
+          "isManual": true
+        },
+        {
+          "id": "brk_1796061670876",
+          "startedAt": "2026-11-30T18:01:09.393Z",
+          "endedAt": "2026-11-30T18:01:10.876Z",
+          "durationSeconds": 1,
+          "isManual": true
+        },
+        {
+          "id": "brk_1796061675093",
+          "startedAt": "2026-11-30T18:01:11.793Z",
+          "endedAt": "2026-11-30T18:01:15.093Z",
+          "durationSeconds": 3,
+          "isManual": true
+        },
+        {
+          "id": "brk_1796061686076",
+          "startedAt": "2026-11-30T18:01:18.876Z",
+          "endedAt": "2026-11-30T18:01:26.076Z",
+          "durationSeconds": 7,
+          "isManual": true
+        }
+      ],
+      "completedCycles": 1,
+      "topicsCovered": [],
+      "topicsRemaining": [],
+      "tasksCompleted": [],
+      "notes": "",
+      "isDemoSeed": false,
+      "createdAt": "2026-11-30T18:16:27.634Z"
+    }
+  ]
+}

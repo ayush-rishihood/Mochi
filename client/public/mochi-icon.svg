@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <circle cx="32" cy="32" r="30" fill="#ffaac4" />
+  <!-- Horns -->
+  <polygon points="12,22 16,10 24,20" fill="#222" stroke="#ffd700" stroke-width="1.5" />
+  <polygon points="52,22 48,10 40,20" fill="#222" stroke="#ffd700" stroke-width="1.5" />
+  <!-- Face -->
+  <circle cx="32" cy="35" r="18" fill="#fff3eb" />
+  <!-- Eyes -->
+  <ellipse cx="26" cy="34" rx="3.5" ry="4.5" fill="#2e7d32" />
+  <ellipse cx="38" cy="34" rx="3.5" ry="4.5" fill="#2e7d32" />
+  <circle cx="27" cy="33" r="1.2" fill="#fff" />
+  <circle cx="39" cy="33" r="1.2" fill="#fff" />
+  <!-- Cheeks -->
+  <circle cx="23" cy="39" r="2.5" fill="#ff7799" opacity="0.6" />
+  <circle cx="41" cy="39" r="2.5" fill="#ff7799" opacity="0.6" />
+  <!-- Smile -->
+  <path d="M 30 40 Q 32 42 34 40" stroke="#333" stroke-width="1.2" fill="none" />
+</svg>
