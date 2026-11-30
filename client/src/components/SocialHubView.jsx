@@ -146,11 +146,12 @@ export default function SocialHubView({
   // React to SSE realtime events passed from App
   useEffect(() => {
     if (!realtimeEvent) return;
+    const currentFriendId = activeFriendRef.current?.id;
     if (realtimeEvent.type === 'private_message') {
       const msg = realtimeEvent.payload;
       if (
-        activeFriend?.id &&
-        (msg?.senderId === activeFriend.id || msg?.recipientId === activeFriend.id)
+        currentFriendId &&
+        (msg?.senderId === currentFriendId || msg?.recipientId === currentFriendId)
       ) {
         markLocalConversationRead(user?.id, msg.conversationId).then(() => loadConversations());
         setPrivateMessages((prev) =>
@@ -170,16 +171,20 @@ export default function SocialHubView({
       loadFriends();
       loadConversations();
     }
-  }, [realtimeEvent, activeFriend?.id, loadConversations, loadFriends]);
+  }, [realtimeEvent, loadConversations, loadFriends, user?.id, onClearUnread]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [privateMessages.length, communityMessages.length, subTab]);
 
+  const searchSeqRef = useRef(0);
+
   const handleSearch = async (q) => {
     setSearchQuery(q);
+    const seq = ++searchSeqRef.current;
     try {
       const res = await studyApi.searchUsers(q);
+      if (seq !== searchSeqRef.current) return;
       setSearchResults(res.users || []);
     } catch {}
   };

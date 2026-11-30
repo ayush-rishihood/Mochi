@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Trophy, Flame, Users, Globe, ArrowUp, ArrowDown, Minus, ShieldCheck } from 'lucide-react';
 import { studyApi } from '../services/studyApi';
 import { formatDurationShort } from '../utils/time';
@@ -10,15 +10,18 @@ export default function LeaderboardView({ user }) {
   const [data, setData] = useState({ entries: [], nextResetAt: null });
   const [hasLoaded, setHasLoaded] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
+  const loadSeqRef = useRef(0);
 
   const loadLeaderboard = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const res = await studyApi.getLeaderboard(period, scope);
+      if (seq !== loadSeqRef.current) return;
       setData(res);
     } catch {
       // keep previous if offline
     } finally {
-      setHasLoaded(true);
+      if (seq === loadSeqRef.current) setHasLoaded(true);
     }
   }, [period, scope]);
 

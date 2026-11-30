@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -42,6 +42,12 @@ export default function ProgressView({
   const [topicTitle, setTopicTitle] = useState('');
   const [topicSubjId, setTopicSubjId] = useState(subjects[0]?.id || '');
   const [topicDate, setTopicDate] = useState(toLocalDateKey(new Date()));
+
+  useEffect(() => {
+    if (!topicSubjId && subjects.length > 0) {
+      setTopicSubjId(subjects[0].id);
+    }
+  }, [subjects, topicSubjId]);
 
   // Reminder form
   const [remTitle, setRemTitle] = useState('');

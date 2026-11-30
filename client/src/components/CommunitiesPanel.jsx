@@ -81,8 +81,12 @@ export default function CommunitiesPanel({ user, realtimeEvent, onSelectUserProf
   const [savingEdit, setSavingEdit] = useState(false);
 
   const chatEndRef = useRef(null);
+  const listSeqRef = useRef(0);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   const loadCommunities = useCallback(async () => {
+    const seq = ++listSeqRef.current;
     setLoading((prev) => prev && communities.length === 0);
     setErrorMsg('');
     try {
@@ -92,12 +96,14 @@ export default function CommunitiesPanel({ user, realtimeEvent, onSelectUserProf
         sort: sortBy,
         filter: listFilter,
       });
+      if (seq !== listSeqRef.current) return;
       setCommunities(res.communities || []);
       if (Array.isArray(res.categories)) setCategories(res.categories);
     } catch (err) {
+      if (seq !== listSeqRef.current) return;
       setErrorMsg(err.message || 'Failed to load communities');
     } finally {
-      setLoading(false);
+      if (seq === listSeqRef.current) setLoading(false);
     }
   }, [searchQ, categoryFilter, sortBy, listFilter]);
 
@@ -114,6 +120,7 @@ export default function CommunitiesPanel({ user, realtimeEvent, onSelectUserProf
         studyApi.getCommunityMessagesById(id),
       ]);
       const localMsgs = await getLocalCommunityMessages(user?.id, id);
+      if (selectedIdRef.current !== id) return;
       setDetail(detRes);
       setMessages(localMsgs);
       setEditForm({
@@ -124,7 +131,9 @@ export default function CommunitiesPanel({ user, realtimeEvent, onSelectUserProf
         avatarId: detRes.community.avatarId || 'avatar-01',
       });
     } catch (err) {
-      setErrorMsg(err.message || 'Could not open community');
+      if (selectedIdRef.current === id) {
+        setErrorMsg(err.message || 'Could not open community');
+      }
     }
   }, [user?.id]);
 
