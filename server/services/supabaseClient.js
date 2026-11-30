@@ -21,7 +21,11 @@ function getHeaders(extra = {}) {
 }
 
 function restUrl(table, query = '') {
-  const base = process.env.SUPABASE_URL.replace(/\/+$/, '');
+  const base = String(process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
   return `${base}/rest/v1/${table}${query ? `?${query}` : ''}`;
 }
 
