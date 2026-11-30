@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { studyDb, resolveAvatarUrl, AVATAR_IDS } from '../services/studyDb.js';
 import { requireAuth } from '../middleware/auth.js';
 import { broadcastCommunity } from './chat.js';
+import { cloudStore } from '../services/cloudStore.js';
 
 const router = express.Router();
 
@@ -32,8 +33,8 @@ function generateInviteCode() {
   return crypto.randomBytes(4).toString('hex').toUpperCase();
 }
 
-function getMembership(db, communityId, userId) {
-  return (db.communityMemberships || []).find(
+function getMembership(memberships, communityId, userId) {
+  return (memberships || []).find(
     (m) => m.communityId === communityId && m.userId === userId
   );
 }
@@ -46,10 +47,23 @@ function isModOrAbove(role) {
   return role === 'owner' || role === 'admin' || role === 'moderator';
 }
 
-function formatCommunitySummary(db, comm, selfId) {
-  const memberships = (db.communityMemberships || []).filter((m) => m.communityId === comm.id);
+async function loadCommunitiesState() {
+  if (cloudStore.isEnabled()) {
+    return cloudStore.getCommunitiesSnapshot();
+  }
+  const db = studyDb.read();
+  return {
+    communities: db.communities || [],
+    memberships: db.communityMemberships || [],
+    users: db.users || [],
+    livePresence: db.livePresence || {},
+  };
+}
+
+function formatCommunitySummary(state, comm, selfId) {
+  const memberships = (state.memberships || []).filter((m) => m.communityId === comm.id);
   const myMem = memberships.find((m) => m.userId === selfId);
-  const owner = db.users.find((u) => u.id === comm.ownerId);
+  const owner = state.users.find((u) => u.id === comm.ownerId);
   return {
     id: comm.id,
     name: comm.name,
@@ -77,566 +91,768 @@ function formatCommunitySummary(db, comm, selfId) {
 }
 
 // Discover & list communities
-router.get('/', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const q = String(req.query.q || '').trim().toLowerCase();
-  const category = String(req.query.category || '').trim();
-  const sort = req.query.sort === 'recent' ? 'recent' : 'popular';
-  const filter = req.query.filter === 'joined' ? 'joined' : 'all';
+router.get('/', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const category = String(req.query.category || '').trim();
+    const sort = req.query.sort === 'recent' ? 'recent' : 'popular';
+    const filter = req.query.filter === 'joined' ? 'joined' : 'all';
 
-  const myJoinedIds = new Set(
-    (db.communityMemberships || []).filter((m) => m.userId === selfId).map((m) => m.communityId)
-  );
+    const myJoinedIds = new Set(
+      (state.memberships || []).filter((m) => m.userId === selfId).map((m) => m.communityId)
+    );
 
-  let list = (db.communities || []).filter((c) => {
-    const isMember = myJoinedIds.has(c.id);
-    if (filter === 'joined' && !isMember) return false;
-    if (c.visibility === 'private' && !isMember) return false;
-    if (category && category !== 'All' && c.category !== category) return false;
-    if (q) {
-      const matchName = c.name.toLowerCase().includes(q);
-      const matchDesc = (c.description || '').toLowerCase().includes(q);
-      const matchCat = (c.category || '').toLowerCase().includes(q);
-      if (!matchName && !matchDesc && !matchCat) return false;
+    const list = (state.communities || []).filter((c) => {
+      const isMember = myJoinedIds.has(c.id);
+      if (filter === 'joined' && !isMember) return false;
+      if (c.visibility === 'private' && !isMember) return false;
+      if (category && category !== 'All' && c.category !== category) return false;
+      if (q) {
+        const matchName = c.name.toLowerCase().includes(q);
+        const matchDesc = (c.description || '').toLowerCase().includes(q);
+        const matchCat = (c.category || '').toLowerCase().includes(q);
+        if (!matchName && !matchDesc && !matchCat) return false;
+      }
+      return true;
+    });
+
+    const summaries = list.map((c) => formatCommunitySummary(state, c, selfId));
+
+    if (sort === 'recent') {
+      summaries.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    } else {
+      summaries.sort((a, b) => b.memberCount - a.memberCount || new Date(b.createdAt) - new Date(a.createdAt));
     }
-    return true;
-  });
 
-  const summaries = list.map((c) => formatCommunitySummary(db, c, selfId));
-
-  if (sort === 'recent') {
-    summaries.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  } else {
-    summaries.sort((a, b) => b.memberCount - a.memberCount || new Date(b.createdAt) - new Date(a.createdAt));
+    res.json({ communities: summaries, categories: COMMUNITY_CATEGORIES });
+  } catch (err) {
+    next(err);
   }
-
-  res.json({ communities: summaries, categories: COMMUNITY_CATEGORIES });
 });
 
 // Create a community
-router.post('/', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const { name, description = '', category = 'General', avatarId = 'avatar-01', avatarUrl = '', visibility = 'public' } =
-    req.body || {};
+router.post('/', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const { name, description = '', category = 'General', avatarId = 'avatar-01', avatarUrl = '', visibility = 'public' } =
+      req.body || {};
 
-  const cleanName = String(name || '').trim();
-  if (cleanName.length < 2 || cleanName.length > 80) {
-    return res.status(400).json({ error: 'Community name must be 2–80 characters' });
-  }
-  const cleanDesc = String(description || '').trim().slice(0, 500);
-  const cleanVis = visibility === 'private' ? 'private' : 'public';
-  const cleanCat = COMMUNITY_CATEGORIES.includes(category) ? category : 'General';
-  const cleanAvatarId = AVATAR_IDS.includes(avatarId) ? avatarId : 'avatar-01';
-  const cleanAvatarUrl =
-    avatarUrl && (avatarUrl.startsWith('/avatars/') || avatarUrl.startsWith('https://'))
-      ? avatarUrl
-      : `/avatars/${cleanAvatarId}.svg`;
+    const cleanName = String(name || '').trim();
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      return res.status(400).json({ error: 'Community name must be 2–80 characters' });
+    }
+    const cleanDesc = String(description || '').trim().slice(0, 500);
+    const cleanVis = visibility === 'private' ? 'private' : 'public';
+    const cleanCat = COMMUNITY_CATEGORIES.includes(category) ? category : 'General';
+    const cleanAvatarId = AVATAR_IDS.includes(avatarId) ? avatarId : 'avatar-01';
+    const cleanAvatarUrl =
+      avatarUrl && (avatarUrl.startsWith('/avatars/') || avatarUrl.startsWith('https://'))
+        ? avatarUrl
+        : `/avatars/${cleanAvatarId}.svg`;
 
-  const db = studyDb.read();
-  const commId = `comm_${crypto.randomUUID().slice(0, 10)}`;
-  const baseSlug = slugify(cleanName);
-  let slug = baseSlug;
-  let i = 1;
-  while ((db.communities || []).some((c) => c.slug === slug)) {
-    slug = `${baseSlug}-${i++}`;
-  }
+    const state = await loadCommunitiesState();
+    const commId = `comm_${crypto.randomUUID().slice(0, 10)}`;
+    const baseSlug = slugify(cleanName);
+    let slug = baseSlug;
+    let i = 1;
+    while ((state.communities || []).some((c) => c.slug === slug)) {
+      slug = `${baseSlug}-${i++}`;
+    }
 
-  const nowIso = new Date().toISOString();
-  const community = {
-    id: commId,
-    name: cleanName,
-    slug,
-    description: cleanDesc,
-    category: cleanCat,
-    avatarId: cleanAvatarId,
-    avatarUrl: cleanAvatarUrl,
-    visibility: cleanVis,
-    ownerId: selfId,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  db.communities.push(community);
-  db.communityMemberships.push({
-    id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
-    communityId: commId,
-    userId: selfId,
-    role: 'owner',
-    joinedAt: nowIso,
-  });
-
-  let initialInvite = null;
-  if (cleanVis === 'private') {
-    initialInvite = {
-      id: `cinv_${crypto.randomUUID().slice(0, 10)}`,
-      communityId: commId,
-      code: generateInviteCode(),
-      createdBy: selfId,
-      invitedUserId: null,
-      maxUses: null,
-      usesCount: 0,
-      revoked: false,
-      expiresAt: null,
+    const nowIso = new Date().toISOString();
+    const community = {
+      id: commId,
+      name: cleanName,
+      slug,
+      description: cleanDesc,
+      category: cleanCat,
+      avatarId: cleanAvatarId,
+      avatarUrl: cleanAvatarUrl,
+      visibility: cleanVis,
+      ownerId: selfId,
       createdAt: nowIso,
+      updatedAt: nowIso,
     };
-    db.communityInvitations.push(initialInvite);
-  }
 
-  studyDb.write(db);
-  res.status(201).json({
-    community: formatCommunitySummary(db, community, selfId),
-    initialInvite,
-  });
+    const ownerMembership = {
+      id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
+      communityId: commId,
+      userId: selfId,
+      role: 'owner',
+      joinedAt: nowIso,
+    };
+
+    let initialInvite = null;
+    if (cleanVis === 'private') {
+      initialInvite = {
+        id: `cinv_${crypto.randomUUID().slice(0, 10)}`,
+        communityId: commId,
+        code: generateInviteCode(),
+        createdBy: selfId,
+        invitedUserId: null,
+        maxUses: null,
+        usesCount: 0,
+        revoked: false,
+        expiresAt: null,
+        createdAt: nowIso,
+      };
+    }
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.createCommunityRecord(community, ownerMembership, initialInvite);
+      const nextState = {
+        ...state,
+        communities: [community, ...state.communities],
+        memberships: [...state.memberships, ownerMembership],
+      };
+      return res.status(201).json({
+        community: formatCommunitySummary(nextState, community, selfId),
+        initialInvite,
+      });
+    }
+
+    const db = studyDb.read();
+    db.communities.push(community);
+    db.communityMemberships.push(ownerMembership);
+    if (initialInvite) db.communityInvitations.push(initialInvite);
+    studyDb.write(db);
+
+    const nextState = await loadCommunitiesState();
+    res.status(201).json({
+      community: formatCommunitySummary(nextState, community, selfId),
+      initialInvite,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Join by invite code (works for private or public)
-router.post('/join-by-code', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const code = String(req.body?.code || '').trim().toUpperCase();
-  if (!code) return res.status(400).json({ error: 'Invite code is required' });
+router.post('/join-by-code', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    if (!code) return res.status(400).json({ error: 'Invite code is required' });
 
-  const db = studyDb.read();
-  const inv = (db.communityInvitations || []).find(
-    (x) => x.code === code && !x.revoked && (!x.expiresAt || new Date(x.expiresAt) > new Date())
-  );
-  if (!inv) return res.status(404).json({ error: 'Invalid or expired invite code' });
-  if (inv.maxUses && inv.usesCount >= inv.maxUses) {
-    return res.status(410).json({ error: 'Invite code has reached its usage limit' });
+    if (cloudStore.isEnabled()) {
+      const inv = await cloudStore.findCommunityInviteByCode(code);
+      if (!inv || (inv.expiresAt && new Date(inv.expiresAt) <= new Date())) {
+        return res.status(404).json({ error: 'Invalid or expired invite code' });
+      }
+      if (inv.maxUses && inv.usesCount >= inv.maxUses) {
+        return res.status(410).json({ error: 'Invite code has reached its usage limit' });
+      }
+      if (inv.invitedUserId && inv.invitedUserId !== selfId) {
+        return res.status(403).json({ error: 'This invitation is restricted to another user' });
+      }
+
+      const state = await loadCommunitiesState();
+      const comm = state.communities.find((c) => c.id === inv.communityId);
+      if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+      const existing = getMembership(state.memberships, comm.id, selfId);
+      if (!existing) {
+        const mem = {
+          id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
+          communityId: comm.id,
+          userId: selfId,
+          role: 'member',
+          joinedAt: new Date().toISOString(),
+        };
+        await cloudStore.addCommunityMembership(mem);
+        await cloudStore.incrementInviteUses(inv.id, (inv.usesCount || 0) + 1);
+        state.memberships.push(mem);
+      }
+      return res.json({ community: formatCommunitySummary(state, comm, selfId), joined: true });
+    }
+
+    const db = studyDb.read();
+    const inv = (db.communityInvitations || []).find(
+      (x) => x.code === code && !x.revoked && (!x.expiresAt || new Date(x.expiresAt) > new Date())
+    );
+    if (!inv) return res.status(404).json({ error: 'Invalid or expired invite code' });
+    if (inv.maxUses && inv.usesCount >= inv.maxUses) {
+      return res.status(410).json({ error: 'Invite code has reached its usage limit' });
+    }
+    if (inv.invitedUserId && inv.invitedUserId !== selfId) {
+      return res.status(403).json({ error: 'This invitation is restricted to another user' });
+    }
+
+    const comm = (db.communities || []).find((c) => c.id === inv.communityId);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+    const existing = getMembership(db.communityMemberships, comm.id, selfId);
+    if (!existing) {
+      db.communityMemberships.push({
+        id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
+        communityId: comm.id,
+        userId: selfId,
+        role: 'member',
+        joinedAt: new Date().toISOString(),
+      });
+      inv.usesCount = (inv.usesCount || 0) + 1;
+      studyDb.write(db);
+    }
+
+    const state = await loadCommunitiesState();
+    res.json({ community: formatCommunitySummary(state, comm, selfId), joined: true });
+  } catch (err) {
+    next(err);
   }
-  if (inv.invitedUserId && inv.invitedUserId !== selfId) {
-    return res.status(403).json({ error: 'This invitation is restricted to another user' });
+});
+
+// Get community details
+router.get('/:id', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (comm.visibility === 'private' && !myMem) {
+      return res.status(403).json({ error: 'This is a private community. An invitation is required.' });
+    }
+
+    const members = (state.memberships || [])
+      .filter((m) => m.communityId === comm.id)
+      .map((m) => {
+        const u = state.users.find((usr) => usr.id === m.userId);
+        if (!u) return null;
+        const presence = state.livePresence[u.id];
+        return {
+          userId: u.id,
+          username: u.username,
+          displayName: u.displayName,
+          avatarUrl: resolveAvatarUrl(u),
+          role: m.role,
+          joinedAt: m.joinedAt,
+          isStudyingNow: !!(presence?.isStudying && u.privacy?.showLiveStatus !== false),
+          liveLocation: presence?.isStudying ? presence.location : null,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => {
+        const order = { owner: 0, admin: 1, moderator: 2, member: 3 };
+        return (order[a.role] ?? 4) - (order[b.role] ?? 4);
+      });
+
+    let invitations = [];
+    let reports = [];
+    if (cloudStore.isEnabled()) {
+      if (myMem && isAdminOrOwner(myMem.role)) {
+        invitations = await cloudStore.listCommunityInvitations(comm.id);
+      }
+      if (myMem && isModOrAbove(myMem.role)) {
+        reports = await cloudStore.listCommunityReports(comm.id);
+      }
+    } else {
+      const db = studyDb.read();
+      if (myMem && isAdminOrOwner(myMem.role)) {
+        invitations = (db.communityInvitations || []).filter((inv) => inv.communityId === comm.id && !inv.revoked);
+      }
+      if (myMem && isModOrAbove(myMem.role)) {
+        reports = (db.moderationReports || []).filter((r) => r.communityId === comm.id);
+      }
+    }
+
+    res.json({
+      community: formatCommunitySummary(state, comm, selfId),
+      members,
+      invitations,
+      reports,
+    });
+  } catch (err) {
+    next(err);
   }
+});
 
-  const comm = (db.communities || []).find((c) => c.id === inv.communityId);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+// Edit community details (owner or admin only)
+router.patch('/:id', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const existing = getMembership(db, comm.id, selfId);
-  if (!existing) {
-    db.communityMemberships.push({
+    const myMem = getMembership(state.memberships, req.params.id, selfId);
+    if (!myMem || !isAdminOrOwner(myMem.role)) {
+      return res.status(403).json({ error: 'Only community owners or admins can edit settings' });
+    }
+
+    const { name, description, category, avatarId, avatarUrl, visibility } = req.body || {};
+    const patch = { updatedAt: new Date().toISOString() };
+    if (name !== undefined) {
+      const cleanName = String(name).trim();
+      if (cleanName.length < 2 || cleanName.length > 80) {
+        return res.status(400).json({ error: 'Community name must be 2–80 characters' });
+      }
+      patch.name = cleanName;
+    }
+    if (description !== undefined) patch.description = String(description).trim().slice(0, 500);
+    if (category !== undefined && COMMUNITY_CATEGORIES.includes(category)) patch.category = category;
+    if (visibility !== undefined && ['public', 'private'].includes(visibility)) patch.visibility = visibility;
+    if (avatarId !== undefined && AVATAR_IDS.includes(avatarId)) {
+      patch.avatarId = avatarId;
+      patch.avatarUrl = `/avatars/${avatarId}.svg`;
+    } else if (avatarUrl !== undefined && (avatarUrl.startsWith('/avatars/') || avatarUrl.startsWith('https://'))) {
+      patch.avatarUrl = avatarUrl;
+    }
+
+    const next = { ...comm, ...patch };
+    if (cloudStore.isEnabled()) {
+      await cloudStore.updateCommunityRecord(comm.id, patch);
+      return res.json({ community: formatCommunitySummary(state, next, selfId) });
+    }
+
+    const db = studyDb.read();
+    const idx = db.communities.findIndex((c) => c.id === comm.id);
+    db.communities[idx] = next;
+    studyDb.write(db);
+    res.json({ community: formatCommunitySummary(state, next, selfId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Delete community (owner only)
+router.delete('/:id', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+    if (comm.ownerId !== selfId) {
+      return res.status(403).json({ error: 'Only the community owner can delete this community' });
+    }
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.deleteCommunityRecord(comm.id);
+      return res.json({ deleted: true, id: comm.id });
+    }
+
+    const db = studyDb.read();
+    db.communities = db.communities.filter((c) => c.id !== comm.id);
+    db.communityMemberships = db.communityMemberships.filter((m) => m.communityId !== comm.id);
+    db.communityInvitations = db.communityInvitations.filter((inv) => inv.communityId !== comm.id);
+    db.communityMessages = db.communityMessages.filter((m) => m.communityId !== comm.id);
+    db.moderationReports = db.moderationReports.filter((r) => r.communityId !== comm.id);
+    studyDb.write(db);
+    res.json({ deleted: true, id: comm.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Join community (public directly, or private with inviteCode)
+router.post('/:id/join', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+    const existing = getMembership(state.memberships, comm.id, selfId);
+    if (existing) {
+      return res.json({ community: formatCommunitySummary(state, comm, selfId), alreadyMember: true });
+    }
+
+    if (cloudStore.isEnabled()) {
+      if (comm.visibility === 'private') {
+        const code = String(req.body?.inviteCode || '').trim().toUpperCase();
+        const inv = await cloudStore.findCommunityInviteByCode(code);
+        if (
+          !inv ||
+          inv.communityId !== comm.id ||
+          (inv.expiresAt && new Date(inv.expiresAt) <= new Date()) ||
+          (inv.maxUses && inv.usesCount >= inv.maxUses) ||
+          (inv.invitedUserId && inv.invitedUserId !== selfId)
+        ) {
+          return res.status(403).json({ error: 'A valid invite code is required to join this private community' });
+        }
+        await cloudStore.incrementInviteUses(inv.id, (inv.usesCount || 0) + 1);
+      }
+      const mem = {
+        id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
+        communityId: comm.id,
+        userId: selfId,
+        role: 'member',
+        joinedAt: new Date().toISOString(),
+      };
+      await cloudStore.addCommunityMembership(mem);
+      state.memberships.push(mem);
+      return res.json({ community: formatCommunitySummary(state, comm, selfId), joined: true });
+    }
+
+    const db = studyDb.read();
+    if (comm.visibility === 'private') {
+      const code = String(req.body?.inviteCode || '').trim().toUpperCase();
+      const inv = (db.communityInvitations || []).find(
+        (x) =>
+          x.communityId === comm.id &&
+          x.code === code &&
+          !x.revoked &&
+          (!x.expiresAt || new Date(x.expiresAt) > new Date()) &&
+          (!x.maxUses || x.usesCount < x.maxUses) &&
+          (!x.invitedUserId || x.invitedUserId === selfId)
+      );
+      if (!inv) {
+        return res.status(403).json({ error: 'A valid invite code is required to join this private community' });
+      }
+      inv.usesCount = (inv.usesCount || 0) + 1;
+    }
+
+    const mem = {
       id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
       communityId: comm.id,
       userId: selfId,
       role: 'member',
       joinedAt: new Date().toISOString(),
-    });
-    inv.usesCount = (inv.usesCount || 0) + 1;
+    };
+    db.communityMemberships.push(mem);
     studyDb.write(db);
+    state.memberships.push(mem);
+    res.json({ community: formatCommunitySummary(state, comm, selfId), joined: true });
+  } catch (err) {
+    next(err);
   }
-
-  res.json({ community: formatCommunitySummary(db, comm, selfId), joined: true });
-});
-
-// Get community details (member list, roles, invites for admins, reports for mods)
-router.get('/:id', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
-
-  const myMem = getMembership(db, comm.id, selfId);
-  if (comm.visibility === 'private' && !myMem) {
-    return res.status(403).json({ error: 'This is a private community. An invitation is required.' });
-  }
-
-  const members = (db.communityMemberships || [])
-    .filter((m) => m.communityId === comm.id)
-    .map((m) => {
-      const u = db.users.find((usr) => usr.id === m.userId);
-      if (!u) return null;
-      const presence = db.livePresence[u.id];
-      return {
-        userId: u.id,
-        username: u.username,
-        displayName: u.displayName,
-        avatarUrl: resolveAvatarUrl(u),
-        role: m.role,
-        joinedAt: m.joinedAt,
-        isStudyingNow: !!(presence?.isStudying && u.privacy?.showLiveStatus !== false),
-        liveLocation: presence?.isStudying ? presence.location : null,
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => {
-      const order = { owner: 0, admin: 1, moderator: 2, member: 3 };
-      return (order[a.role] ?? 4) - (order[b.role] ?? 4);
-    });
-
-  const invitations =
-    myMem && isAdminOrOwner(myMem.role)
-      ? (db.communityInvitations || []).filter((inv) => inv.communityId === comm.id && !inv.revoked)
-      : [];
-
-  const reports =
-    myMem && isModOrAbove(myMem.role)
-      ? (db.moderationReports || []).filter((r) => r.communityId === comm.id)
-      : [];
-
-  res.json({
-    community: formatCommunitySummary(db, comm, selfId),
-    members,
-    invitations,
-    reports,
-  });
-});
-
-// Edit community details (owner or admin only)
-router.patch('/:id', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const idx = (db.communities || []).findIndex((c) => c.id === req.params.id);
-  if (idx === -1) return res.status(404).json({ error: 'Community not found' });
-
-  const myMem = getMembership(db, req.params.id, selfId);
-  if (!myMem || !isAdminOrOwner(myMem.role)) {
-    return res.status(403).json({ error: 'Only community owners or admins can edit settings' });
-  }
-
-  const curr = db.communities[idx];
-  const { name, description, category, avatarId, avatarUrl, visibility } = req.body || {};
-
-  const next = { ...curr, updatedAt: new Date().toISOString() };
-  if (name !== undefined) {
-    const cleanName = String(name).trim();
-    if (cleanName.length < 2 || cleanName.length > 80) {
-      return res.status(400).json({ error: 'Community name must be 2–80 characters' });
-    }
-    next.name = cleanName;
-  }
-  if (description !== undefined) {
-    next.description = String(description).trim().slice(0, 500);
-  }
-  if (category !== undefined && COMMUNITY_CATEGORIES.includes(category)) {
-    next.category = category;
-  }
-  if (visibility !== undefined && ['public', 'private'].includes(visibility)) {
-    next.visibility = visibility;
-  }
-  if (avatarId !== undefined && AVATAR_IDS.includes(avatarId)) {
-    next.avatarId = avatarId;
-    next.avatarUrl = `/avatars/${avatarId}.svg`;
-  } else if (avatarUrl !== undefined && (avatarUrl.startsWith('/avatars/') || avatarUrl.startsWith('https://'))) {
-    next.avatarUrl = avatarUrl;
-  }
-
-  db.communities[idx] = next;
-  studyDb.write(db);
-  res.json({ community: formatCommunitySummary(db, next, selfId) });
-});
-
-// Delete community (owner only)
-router.delete('/:id', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
-
-  if (comm.ownerId !== selfId) {
-    return res.status(403).json({ error: 'Only the community owner can delete this community' });
-  }
-
-  db.communities = db.communities.filter((c) => c.id !== comm.id);
-  db.communityMemberships = db.communityMemberships.filter((m) => m.communityId !== comm.id);
-  db.communityInvitations = db.communityInvitations.filter((inv) => inv.communityId !== comm.id);
-  db.communityMessages = db.communityMessages.filter((m) => m.communityId !== comm.id);
-  db.moderationReports = db.moderationReports.filter((r) => r.communityId !== comm.id);
-
-  studyDb.write(db);
-  res.json({ deleted: true, id: comm.id });
-});
-
-// Join community (public directly, or private with inviteCode)
-router.post('/:id/join', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
-
-  const existing = getMembership(db, comm.id, selfId);
-  if (existing) {
-    return res.json({ community: formatCommunitySummary(db, comm, selfId), alreadyMember: true });
-  }
-
-  if (comm.visibility === 'private') {
-    const code = String(req.body?.inviteCode || '').trim().toUpperCase();
-    const inv = (db.communityInvitations || []).find(
-      (x) =>
-        x.communityId === comm.id &&
-        x.code === code &&
-        !x.revoked &&
-        (!x.expiresAt || new Date(x.expiresAt) > new Date()) &&
-        (!x.maxUses || x.usesCount < x.maxUses) &&
-        (!x.invitedUserId || x.invitedUserId === selfId)
-    );
-    if (!inv) {
-      return res.status(403).json({ error: 'A valid invite code is required to join this private community' });
-    }
-    inv.usesCount = (inv.usesCount || 0) + 1;
-  }
-
-  db.communityMemberships.push({
-    id: `cmem_${crypto.randomUUID().slice(0, 10)}`,
-    communityId: comm.id,
-    userId: selfId,
-    role: 'member',
-    joinedAt: new Date().toISOString(),
-  });
-  studyDb.write(db);
-  res.json({ community: formatCommunitySummary(db, comm, selfId), joined: true });
 });
 
 // Leave community
-router.post('/:id/leave', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+router.post('/:id/leave', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem) return res.status(400).json({ error: 'You are not a member of this community' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem) return res.status(400).json({ error: 'You are not a member of this community' });
 
-  if (myMem.role === 'owner') {
-    return res.status(400).json({ error: 'Owners must transfer ownership or delete the community before leaving' });
+    if (myMem.role === 'owner') {
+      return res.status(400).json({ error: 'Owners must transfer ownership or delete the community before leaving' });
+    }
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.removeCommunityMembership(comm.id, selfId);
+      return res.json({ left: true, communityId: comm.id });
+    }
+
+    const db = studyDb.read();
+    db.communityMemberships = db.communityMemberships.filter(
+      (m) => !(m.communityId === comm.id && m.userId === selfId)
+    );
+    studyDb.write(db);
+    res.json({ left: true, communityId: comm.id });
+  } catch (err) {
+    next(err);
   }
-
-  db.communityMemberships = db.communityMemberships.filter(
-    (m) => !(m.communityId === comm.id && m.userId === selfId)
-  );
-  studyDb.write(db);
-  res.json({ left: true, communityId: comm.id });
 });
 
 // Generate invite code (owner/admin only)
-router.post('/:id/invites', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+router.post('/:id/invites', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem || !isAdminOrOwner(myMem.role)) {
-    return res.status(403).json({ error: 'Only owners or admins can generate invite codes' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem || !isAdminOrOwner(myMem.role)) {
+      return res.status(403).json({ error: 'Only owners or admins can generate invite codes' });
+    }
+
+    const maxUses = req.body?.maxUses ? Math.max(1, Math.min(1000, Number(req.body.maxUses))) : null;
+    const invite = {
+      id: `cinv_${crypto.randomUUID().slice(0, 10)}`,
+      communityId: comm.id,
+      code: generateInviteCode(),
+      createdBy: selfId,
+      invitedUserId: req.body?.invitedUserId || null,
+      maxUses,
+      usesCount: 0,
+      revoked: false,
+      expiresAt: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.createCommunityInvite(invite);
+      return res.status(201).json({ invite });
+    }
+
+    const db = studyDb.read();
+    db.communityInvitations.push(invite);
+    studyDb.write(db);
+    res.status(201).json({ invite });
+  } catch (err) {
+    next(err);
   }
-
-  const maxUses = req.body?.maxUses ? Math.max(1, Math.min(1000, Number(req.body.maxUses))) : null;
-  const invite = {
-    id: `cinv_${crypto.randomUUID().slice(0, 10)}`,
-    communityId: comm.id,
-    code: generateInviteCode(),
-    createdBy: selfId,
-    invitedUserId: req.body?.invitedUserId || null,
-    maxUses,
-    usesCount: 0,
-    revoked: false,
-    expiresAt: null,
-    createdAt: new Date().toISOString(),
-  };
-
-  db.communityInvitations.push(invite);
-  studyDb.write(db);
-  res.status(201).json({ invite });
 });
 
 // Revoke invite code (owner/admin only)
-router.delete('/:id/invites/:inviteId', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const myMem = getMembership(db, req.params.id, selfId);
-  if (!myMem || !isAdminOrOwner(myMem.role)) {
-    return res.status(403).json({ error: 'Only owners or admins can revoke invite codes' });
+router.delete('/:id/invites/:inviteId', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const myMem = getMembership(state.memberships, req.params.id, selfId);
+    if (!myMem || !isAdminOrOwner(myMem.role)) {
+      return res.status(403).json({ error: 'Only owners or admins can revoke invite codes' });
+    }
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.revokeCommunityInvite(req.params.id, req.params.inviteId);
+      return res.json({ revoked: true, inviteId: req.params.inviteId });
+    }
+
+    const db = studyDb.read();
+    const inv = (db.communityInvitations || []).find(
+      (i) => i.id === req.params.inviteId && i.communityId === req.params.id
+    );
+    if (!inv) return res.status(404).json({ error: 'Invite not found' });
+
+    inv.revoked = true;
+    studyDb.write(db);
+    res.json({ revoked: true, inviteId: inv.id });
+  } catch (err) {
+    next(err);
   }
-
-  const inv = (db.communityInvitations || []).find(
-    (i) => i.id === req.params.inviteId && i.communityId === req.params.id
-  );
-  if (!inv) return res.status(404).json({ error: 'Invite not found' });
-
-  inv.revoked = true;
-  studyDb.write(db);
-  res.json({ revoked: true, inviteId: inv.id });
 });
 
 // Update member role or transfer ownership (owner only)
-router.patch('/:id/members/:targetUserId/role', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const { role } = req.body || {};
-  if (!['owner', 'admin', 'moderator', 'member'].includes(role)) {
-    return res.status(400).json({ error: 'Invalid role' });
+router.patch('/:id/members/:targetUserId/role', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const { role } = req.body || {};
+    if (!['owner', 'admin', 'moderator', 'member'].includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
+    }
+
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
+
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem || myMem.role !== 'owner') {
+      return res.status(403).json({ error: 'Only the community owner can change member roles' });
+    }
+
+    const targetMem = getMembership(state.memberships, comm.id, req.params.targetUserId);
+    if (!targetMem) return res.status(404).json({ error: 'Member not found' });
+    if (targetMem.userId === selfId && role !== 'owner') {
+      return res.status(400).json({ error: 'Transfer ownership to another member before stepping down' });
+    }
+
+    if (cloudStore.isEnabled()) {
+      if (role === 'owner') {
+        await cloudStore.updateCommunityMembershipRole(comm.id, selfId, 'admin');
+        await cloudStore.updateCommunityMembershipRole(comm.id, targetMem.userId, 'owner');
+        await cloudStore.updateCommunityRecord(comm.id, { ownerId: targetMem.userId });
+      } else {
+        await cloudStore.updateCommunityMembershipRole(comm.id, targetMem.userId, role);
+      }
+      return res.json({ updated: true, targetUserId: targetMem.userId, role });
+    }
+
+    const db = studyDb.read();
+    const dbMyMem = getMembership(db.communityMemberships, comm.id, selfId);
+    const dbTargetMem = getMembership(db.communityMemberships, comm.id, req.params.targetUserId);
+    const dbComm = db.communities.find((c) => c.id === comm.id);
+    if (role === 'owner') {
+      dbMyMem.role = 'admin';
+      dbTargetMem.role = 'owner';
+      dbComm.ownerId = dbTargetMem.userId;
+      dbComm.updatedAt = new Date().toISOString();
+    } else {
+      dbTargetMem.role = role;
+    }
+
+    studyDb.write(db);
+    res.json({ updated: true, targetUserId: dbTargetMem.userId, role: dbTargetMem.role });
+  } catch (err) {
+    next(err);
   }
-
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
-
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem || myMem.role !== 'owner') {
-    return res.status(403).json({ error: 'Only the community owner can change member roles' });
-  }
-
-  const targetMem = getMembership(db, comm.id, req.params.targetUserId);
-  if (!targetMem) return res.status(404).json({ error: 'Member not found' });
-  if (targetMem.userId === selfId && role !== 'owner') {
-    return res.status(400).json({ error: 'Transfer ownership to another member before stepping down' });
-  }
-
-  if (role === 'owner') {
-    myMem.role = 'admin';
-    targetMem.role = 'owner';
-    comm.ownerId = targetMem.userId;
-    comm.updatedAt = new Date().toISOString();
-  } else {
-    targetMem.role = role;
-  }
-
-  studyDb.write(db);
-  res.json({ updated: true, targetUserId: targetMem.userId, role: targetMem.role });
 });
 
 // Remove a member (owner/admin/moderator)
-router.delete('/:id/members/:targetUserId', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+router.delete('/:id/members/:targetUserId', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem || !isModOrAbove(myMem.role)) {
-    return res.status(403).json({ error: 'Only moderators, admins, or owners can remove members' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem || !isModOrAbove(myMem.role)) {
+      return res.status(403).json({ error: 'Only moderators, admins, or owners can remove members' });
+    }
+
+    const targetMem = getMembership(state.memberships, comm.id, req.params.targetUserId);
+    if (!targetMem) return res.status(404).json({ error: 'Member not found' });
+
+    if (targetMem.role === 'owner') {
+      return res.status(403).json({ error: 'Cannot remove the community owner' });
+    }
+    if (myMem.role === 'moderator' && isAdminOrOwner(targetMem.role)) {
+      return res.status(403).json({ error: 'Moderators cannot remove admins or owners' });
+    }
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.removeCommunityMembership(comm.id, req.params.targetUserId);
+      return res.json({ removed: true, userId: req.params.targetUserId });
+    }
+
+    const db = studyDb.read();
+    db.communityMemberships = db.communityMemberships.filter(
+      (m) => !(m.communityId === comm.id && m.userId === req.params.targetUserId)
+    );
+    studyDb.write(db);
+    res.json({ removed: true, userId: req.params.targetUserId });
+  } catch (err) {
+    next(err);
   }
-
-  const targetMem = getMembership(db, comm.id, req.params.targetUserId);
-  if (!targetMem) return res.status(404).json({ error: 'Member not found' });
-
-  if (targetMem.role === 'owner') {
-    return res.status(403).json({ error: 'Cannot remove the community owner' });
-  }
-  if (myMem.role === 'moderator' && isAdminOrOwner(targetMem.role)) {
-    return res.status(403).json({ error: 'Moderators cannot remove admins or owners' });
-  }
-
-  db.communityMemberships = db.communityMemberships.filter(
-    (m) => !(m.communityId === comm.id && m.userId === req.params.targetUserId)
-  );
-  studyDb.write(db);
-  res.json({ removed: true, userId: req.params.targetUserId });
 });
 
 // Get community messages (access check only; history lives in local IndexedDB)
-router.get('/:id/messages', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+router.get('/:id/messages', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (comm.visibility === 'private' && !myMem) {
-    return res.status(403).json({ error: 'Join this private community to view messages' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (comm.visibility === 'private' && !myMem) {
+      return res.status(403).json({ error: 'Join this private community to view messages' });
+    }
+
+    res.json({ communityId: comm.id, messages: [], storageMode: 'local-indexeddb' });
+  } catch (err) {
+    next(err);
   }
-
-  res.json({ communityId: comm.id, messages: [], storageMode: 'local-indexeddb' });
 });
 
 // Relay message to community in real time via SSE (members only; NEVER persisted to cloud/server DB)
-router.post('/:id/messages', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+router.post('/:id/messages', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem) {
-    return res.status(403).json({ error: 'You must join this community to post messages' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem) {
+      return res.status(403).json({ error: 'You must join this community to post messages' });
+    }
+
+    const body = String(req.body?.body || '').trim();
+    if (!body || body.length > 1000) {
+      return res.status(400).json({ error: 'Message must be 1–1000 characters' });
+    }
+
+    const author = state.users.find((u) => u.id === selfId);
+    if (!author) return res.status(401).json({ error: 'Authenticated user required' });
+
+    const msg = {
+      id: `cm_${crypto.randomUUID().slice(0, 10)}`,
+      communityId: comm.id,
+      roomId: comm.id,
+      userId: selfId,
+      body,
+      createdAt: new Date().toISOString(),
+    };
+
+    const presence = state.livePresence[selfId];
+    const enriched = {
+      ...msg,
+      authorRole: myMem.role,
+      author: {
+        id: author.id,
+        username: author.username,
+        displayName: author.displayName,
+        avatarId: author.avatarId || 'avatar-01',
+        avatarUrl: resolveAvatarUrl(author),
+        isStudyingNow: !!(presence?.isStudying && author.privacy?.showLiveStatus !== false),
+        liveLocation: presence?.isStudying ? presence.location : null,
+      },
+    };
+
+    broadcastCommunity('community_message', enriched);
+    res.status(201).json({ message: enriched, storageMode: 'local-indexeddb' });
+  } catch (err) {
+    next(err);
   }
-
-  const body = String(req.body?.body || '').trim();
-  if (!body || body.length > 1000) {
-    return res.status(400).json({ error: 'Message must be 1–1000 characters' });
-  }
-
-  const author = db.users.find((u) => u.id === selfId);
-  if (!author) return res.status(401).json({ error: 'Authenticated user required' });
-
-  const msg = {
-    id: `cm_${crypto.randomUUID().slice(0, 10)}`,
-    communityId: comm.id,
-    roomId: comm.id,
-    userId: selfId,
-    body,
-    createdAt: new Date().toISOString(),
-  };
-
-  const presence = db.livePresence[selfId];
-  const enriched = {
-    ...msg,
-    authorRole: myMem.role,
-    author: {
-      id: author.id,
-      username: author.username,
-      displayName: author.displayName,
-      avatarId: author.avatarId || 'avatar-01',
-      avatarUrl: resolveAvatarUrl(author),
-      isStudyingNow: !!(presence?.isStudying && author.privacy?.showLiveStatus !== false),
-      liveLocation: presence?.isStudying ? presence.location : null,
-    },
-  };
-
-  broadcastCommunity('community_message', enriched);
-  res.status(201).json({ message: enriched, storageMode: 'local-indexeddb' });
 });
 
-// Broadcast message deletion in real time (author, moderator, admin, or owner)
-router.delete('/:id/messages/:messageId', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const comm = (db.communities || []).find((c) => c.id === req.params.id);
-  if (!comm) return res.status(404).json({ error: 'Community not found' });
+// Broadcast message deletion in real time
+router.delete('/:id/messages/:messageId', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
+    if (!comm) return res.status(404).json({ error: 'Community not found' });
 
-  const myMem = getMembership(db, comm.id, selfId);
-  if (!myMem) {
-    return res.status(403).json({ error: 'Not authorized to delete this message' });
+    const myMem = getMembership(state.memberships, comm.id, selfId);
+    if (!myMem) {
+      return res.status(403).json({ error: 'Not authorized to delete this message' });
+    }
+
+    broadcastCommunity('community_message_deleted', { communityId: comm.id, messageId: req.params.messageId });
+    res.json({ deleted: true, messageId: req.params.messageId });
+  } catch (err) {
+    next(err);
   }
-
-  broadcastCommunity('community_message_deleted', { communityId: comm.id, messageId: req.params.messageId });
-  res.json({ deleted: true, messageId: req.params.messageId });
 });
 
 // Handle moderation reports (moderator, admin, or owner)
-router.patch('/:id/reports/:reportId', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const myMem = getMembership(db, req.params.id, selfId);
-  if (!myMem || !isModOrAbove(myMem.role)) {
-    return res.status(403).json({ error: 'Only moderators, admins, or owners can resolve reports' });
-  }
-
-  const report = (db.moderationReports || []).find(
-    (r) => r.id === req.params.reportId && r.communityId === req.params.id
-  );
-  if (!report) return res.status(404).json({ error: 'Report not found' });
-
-  const { status = 'resolved', deleteMessage = false, resolutionNote = '' } = req.body || {};
-  if (!['reviewed', 'resolved'].includes(status)) {
-    return res.status(400).json({ error: 'Invalid status' });
-  }
-
-  report.status = status;
-  report.resolvedBy = selfId;
-  report.resolvedAt = new Date().toISOString();
-  report.resolutionNote = String(resolutionNote || '').slice(0, 300);
-
-  if (deleteMessage && report.messageId) {
-    const msg = (db.communityMessages || []).find(
-      (m) => m.id === report.messageId && m.communityId === req.params.id
-    );
-    if (msg && !msg.deletedAt) {
-      msg.deletedAt = new Date().toISOString();
-      msg.deletedBy = selfId;
-      broadcastCommunity('community_message_deleted', { communityId: req.params.id, messageId: msg.id });
+router.patch('/:id/reports/:reportId', requireAuth, async (req, res, next) => {
+  try {
+    const state = await loadCommunitiesState();
+    const selfId = req.user.userId;
+    const myMem = getMembership(state.memberships, req.params.id, selfId);
+    if (!myMem || !isModOrAbove(myMem.role)) {
+      return res.status(403).json({ error: 'Only moderators, admins, or owners can resolve reports' });
     }
-  }
 
-  studyDb.write(db);
-  res.json({ report });
+    const { status = 'resolved', deleteMessage = false, resolutionNote = '' } = req.body || {};
+    if (!['reviewed', 'resolved'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+
+    const resolvedAt = new Date().toISOString();
+    if (cloudStore.isEnabled()) {
+      await cloudStore.resolveCommunityReport(req.params.id, req.params.reportId, {
+        status,
+        resolvedBy: selfId,
+        resolvedAt,
+        resolutionNote: String(resolutionNote || '').slice(0, 300),
+      });
+      return res.json({ report: { id: req.params.reportId, status, resolvedBy: selfId, resolvedAt } });
+    }
+
+    const db = studyDb.read();
+    const report = (db.moderationReports || []).find(
+      (r) => r.id === req.params.reportId && r.communityId === req.params.id
+    );
+    if (!report) return res.status(404).json({ error: 'Report not found' });
+
+    report.status = status;
+    report.resolvedBy = selfId;
+    report.resolvedAt = resolvedAt;
+    report.resolutionNote = String(resolutionNote || '').slice(0, 300);
+
+    if (deleteMessage && report.messageId) {
+      broadcastCommunity('community_message_deleted', { communityId: req.params.id, messageId: report.messageId });
+    }
+
+    studyDb.write(db);
+    res.json({ report });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

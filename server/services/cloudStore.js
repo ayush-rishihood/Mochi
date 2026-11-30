@@ -432,4 +432,458 @@ export const cloudStore = {
     if (patch.notes !== undefined) dbPatch.notes = patch.notes;
     await supabaseClient.update('study_sessions', `id=eq.${enc(sessionId)}&user_id=eq.${enc(userId)}`, dbPatch);
   },
+
+  async getSessionById(userId, sessionId) {
+    const rows = await supabaseClient.select(
+      'study_sessions',
+      `id=eq.${enc(sessionId)}&user_id=eq.${enc(userId)}&limit=1`
+    );
+    if (!rows?.[0]) return null;
+    const breaks = await supabaseClient.select('session_breaks', `session_id=eq.${enc(sessionId)}`);
+    return mapSessionFromDb(rows[0], breaks || []);
+  },
+
+  // ==================== SOCIAL, PRESENCE & LEADERBOARD ====================
+  async getSocialSnapshot(selfId = null) {
+    const [profiles, prefs, sessions, presenceRows, friendships, friendRequests, userBlocks] =
+      await Promise.all([
+        supabaseClient.select('profiles', 'is_demo_seed=eq.false'),
+        supabaseClient.select('user_preferences', ''),
+        supabaseClient.select('study_sessions', 'select=user_id,started_at,verified_study_seconds'),
+        supabaseClient.select('live_presence', ''),
+        selfId ? supabaseClient.select('friendships', `user_id=eq.${enc(selfId)}`) : Promise.resolve([]),
+        selfId
+          ? supabaseClient.select('friend_requests', `or=(sender_id.eq.${enc(selfId)},recipient_id.eq.${enc(selfId)})`)
+          : Promise.resolve([]),
+        selfId
+          ? supabaseClient.select('user_blocks', `or=(blocker_id.eq.${enc(selfId)},blocked_id.eq.${enc(selfId)})`)
+          : Promise.resolve([]),
+      ]);
+
+    const prefMap = new Map((prefs || []).map((p) => [p.user_id, p]));
+    const users = (profiles || []).map((p) => mapProfileFromDb(p, prefMap.get(p.id) || null));
+
+    const livePresence = {};
+    for (const row of presenceRows || []) {
+      livePresence[row.user_id] = {
+        userId: row.user_id,
+        isStudying: !!row.is_studying,
+        isOnBreak: !!row.is_on_break,
+        location: row.location || 'Library',
+        customLocation: row.custom_location || '',
+        subjectName: row.subject_name || '',
+        mode: row.mode || 'pomodoro',
+        startedAt: row.started_at,
+        updatedAt: row.updated_at,
+      };
+    }
+
+    return {
+      users,
+      sessions: (sessions || []).map((s) => ({
+        userId: s.user_id,
+        startedAt: s.started_at,
+        verifiedStudySeconds: s.verified_study_seconds || 0,
+      })),
+      livePresence,
+      friendships: (friendships || []).map((f) => ({ userId: f.user_id, friendId: f.friend_id })),
+      friendRequests: (friendRequests || []).map((r) => ({
+        id: r.id,
+        senderId: r.sender_id,
+        recipientId: r.recipient_id,
+        status: r.status,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })),
+      userBlocks: (userBlocks || []).map((b) => ({
+        id: b.id,
+        blockerId: b.blocker_id,
+        blockedId: b.blocked_id,
+        createdAt: b.created_at,
+      })),
+    };
+  },
+
+  async upsertPresence(userId, data) {
+    const row = {
+      user_id: userId,
+      is_studying: !!data.isStudying,
+      is_on_break: !!data.isOnBreak,
+      location: data.location || 'Library',
+      custom_location: data.customLocation || '',
+      subject_name: data.subjectName || '',
+      mode: data.mode || 'pomodoro',
+      started_at: data.startedAt || new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    await supabaseClient.upsert('live_presence', row, 'user_id');
+    return {
+      userId,
+      isStudying: row.is_studying,
+      isOnBreak: row.is_on_break,
+      location: row.location,
+      customLocation: row.custom_location,
+      subjectName: row.subject_name,
+      mode: row.mode,
+      startedAt: row.started_at,
+      updatedAt: row.updated_at,
+    };
+  },
+
+  async createFriendRequest(reqRec) {
+    await supabaseClient.insert('friend_requests', {
+      id: reqRec.id,
+      sender_id: reqRec.senderId,
+      recipient_id: reqRec.recipientId,
+      status: reqRec.status,
+      created_at: reqRec.createdAt,
+      updated_at: reqRec.updatedAt,
+    });
+    return reqRec;
+  },
+
+  async getFriendRequestById(requestId) {
+    const rows = await supabaseClient.select('friend_requests', `id=eq.${enc(requestId)}&limit=1`);
+    const r = rows?.[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      senderId: r.sender_id,
+      recipientId: r.recipient_id,
+      status: r.status,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    };
+  },
+
+  async updateFriendRequestStatus(requestId, status) {
+    const updatedAt = new Date().toISOString();
+    await supabaseClient.update('friend_requests', `id=eq.${enc(requestId)}`, {
+      status,
+      updated_at: updatedAt,
+    });
+    return updatedAt;
+  },
+
+  async addMutualFriendship(userA, userB) {
+    const id1 = `frnd_${userA}_${userB}`;
+    const id2 = `frnd_${userB}_${userA}`;
+    await supabaseClient.upsert(
+      'friendships',
+      [
+        { id: id1, user_id: userA, friend_id: userB },
+        { id: id2, user_id: userB, friend_id: userA },
+      ],
+      'user_id,friend_id'
+    );
+  },
+
+  async removeMutualFriendship(userA, userB) {
+    await supabaseClient.remove('friendships', `user_id=eq.${enc(userA)}&friend_id=eq.${enc(userB)}`);
+    await supabaseClient.remove('friendships', `user_id=eq.${enc(userB)}&friend_id=eq.${enc(userA)}`);
+  },
+
+  // ==================== CHAT ACCESS & SAFETY ====================
+  async getFriendIds(userId) {
+    const rows = await supabaseClient.select('friendships', `user_id=eq.${enc(userId)}&select=friend_id`);
+    return (rows || []).map((r) => r.friend_id);
+  },
+
+  async areFriends(userA, userB) {
+    const rows = await supabaseClient.select(
+      'friendships',
+      `user_id=eq.${enc(userA)}&friend_id=eq.${enc(userB)}&select=id&limit=1`
+    );
+    return (rows || []).length > 0;
+  },
+
+  async isBlockedBetween(userA, userB) {
+    const rows = await supabaseClient.select(
+      'user_blocks',
+      `or=(and(blocker_id.eq.${enc(userA)},blocked_id.eq.${enc(userB)}),and(blocker_id.eq.${enc(userB)},blocked_id.eq.${enc(userA)}))&select=id&limit=1`
+    );
+    return (rows || []).length > 0;
+  },
+
+  async listBlockedUsers(blockerId) {
+    const rows = await supabaseClient.select('user_blocks', `blocker_id=eq.${enc(blockerId)}`);
+    if (!rows || rows.length === 0) return [];
+    const ids = rows.map((r) => r.blocked_id);
+    const profiles = await supabaseClient.select(
+      'profiles',
+      `id=in.(${ids.map((i) => enc(i)).join(',')})`
+    );
+    const pMap = new Map((profiles || []).map((p) => [p.id, p]));
+    return rows
+      .map((b) => {
+        const u = pMap.get(b.blocked_id);
+        if (!u) return null;
+        return {
+          id: b.id,
+          userId: u.id,
+          username: u.username,
+          displayName: u.display_name,
+          avatarUrl: u.avatar_url || `/avatars/${u.avatar_id || 'avatar-01'}.svg`,
+          createdAt: b.created_at,
+        };
+      })
+      .filter(Boolean);
+  },
+
+  async setUserBlock(blockerId, blockedId, block, blockId) {
+    if (block) {
+      await supabaseClient.upsert(
+        'user_blocks',
+        { id: blockId, blocker_id: blockerId, blocked_id: blockedId },
+        'blocker_id,blocked_id'
+      );
+    } else {
+      await supabaseClient.remove(
+        'user_blocks',
+        `blocker_id=eq.${enc(blockerId)}&blocked_id=eq.${enc(blockedId)}`
+      );
+    }
+  },
+
+  async createModerationReport(rep) {
+    await supabaseClient.insert('moderation_reports', {
+      id: rep.id,
+      reporter_id: rep.reporterId,
+      target_user_id: rep.targetUserId,
+      message_id: rep.messageId,
+      community_id: rep.communityId,
+      scope: rep.scope,
+      reason: rep.reason,
+      status: rep.status,
+      created_at: rep.createdAt,
+    });
+  },
+
+  // ==================== COMMUNITIES ====================
+  async getCommunitiesSnapshot() {
+    const [comms, memberships, profiles, prefs, presenceRows] = await Promise.all([
+      supabaseClient.select('communities', 'order=created_at.desc'),
+      supabaseClient.select('community_memberships', ''),
+      supabaseClient.select('profiles', 'is_demo_seed=eq.false'),
+      supabaseClient.select('user_preferences', ''),
+      supabaseClient.select('live_presence', ''),
+    ]);
+
+    const prefMap = new Map((prefs || []).map((p) => [p.user_id, p]));
+    const users = (profiles || []).map((p) => mapProfileFromDb(p, prefMap.get(p.id) || null));
+    const livePresence = {};
+    for (const row of presenceRows || []) {
+      livePresence[row.user_id] = {
+        userId: row.user_id,
+        isStudying: !!row.is_studying,
+        location: row.location || 'Library',
+      };
+    }
+
+    return {
+      communities: (comms || []).map((c) => ({
+        id: c.id,
+        name: c.name,
+        slug: c.slug,
+        description: c.description || '',
+        category: c.category || 'General',
+        avatarId: c.avatar_id || 'avatar-01',
+        avatarUrl: c.avatar_url || '/avatars/avatar-01.svg',
+        visibility: c.visibility || 'public',
+        ownerId: c.owner_id,
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
+      })),
+      memberships: (memberships || []).map((m) => ({
+        id: m.id,
+        communityId: m.community_id,
+        userId: m.user_id,
+        role: m.role,
+        joinedAt: m.joined_at,
+      })),
+      users,
+      livePresence,
+    };
+  },
+
+  async createCommunityRecord(community, ownerMembership, initialInvite = null) {
+    await supabaseClient.insert('communities', {
+      id: community.id,
+      name: community.name,
+      slug: community.slug,
+      description: community.description,
+      category: community.category,
+      avatar_id: community.avatarId,
+      avatar_url: community.avatarUrl,
+      visibility: community.visibility,
+      owner_id: community.ownerId,
+      created_at: community.createdAt,
+      updated_at: community.updatedAt,
+    });
+    await supabaseClient.insert('community_memberships', {
+      id: ownerMembership.id,
+      community_id: ownerMembership.communityId,
+      user_id: ownerMembership.userId,
+      role: ownerMembership.role,
+      joined_at: ownerMembership.joinedAt,
+    });
+    if (initialInvite) {
+      await supabaseClient.insert('community_invitations', {
+        id: initialInvite.id,
+        community_id: initialInvite.communityId,
+        code: initialInvite.code,
+        created_by: initialInvite.createdBy,
+        invited_user_id: initialInvite.invitedUserId,
+        max_uses: initialInvite.maxUses,
+        uses_count: initialInvite.usesCount,
+        revoked: false,
+        expires_at: initialInvite.expiresAt,
+        created_at: initialInvite.createdAt,
+      });
+    }
+  },
+
+  async updateCommunityRecord(communityId, patch) {
+    const dbPatch = {};
+    if (patch.name !== undefined) dbPatch.name = patch.name;
+    if (patch.description !== undefined) dbPatch.description = patch.description;
+    if (patch.category !== undefined) dbPatch.category = patch.category;
+    if (patch.visibility !== undefined) dbPatch.visibility = patch.visibility;
+    if (patch.avatarId !== undefined) dbPatch.avatar_id = patch.avatarId;
+    if (patch.avatarUrl !== undefined) dbPatch.avatar_url = patch.avatarUrl;
+    if (patch.ownerId !== undefined) dbPatch.owner_id = patch.ownerId;
+    await supabaseClient.update('communities', `id=eq.${enc(communityId)}`, dbPatch);
+  },
+
+  async deleteCommunityRecord(communityId) {
+    await supabaseClient.remove('communities', `id=eq.${enc(communityId)}`);
+  },
+
+  async addCommunityMembership(mem) {
+    await supabaseClient.insert('community_memberships', {
+      id: mem.id,
+      community_id: mem.communityId,
+      user_id: mem.userId,
+      role: mem.role,
+      joined_at: mem.joinedAt,
+    });
+  },
+
+  async updateCommunityMembershipRole(communityId, userId, role) {
+    await supabaseClient.update(
+      'community_memberships',
+      `community_id=eq.${enc(communityId)}&user_id=eq.${enc(userId)}`,
+      { role }
+    );
+  },
+
+  async removeCommunityMembership(communityId, userId) {
+    await supabaseClient.remove(
+      'community_memberships',
+      `community_id=eq.${enc(communityId)}&user_id=eq.${enc(userId)}`
+    );
+  },
+
+  async listCommunityInvitations(communityId) {
+    const rows = await supabaseClient.select(
+      'community_invitations',
+      `community_id=eq.${enc(communityId)}&revoked=eq.false`
+    );
+    return (rows || []).map((i) => ({
+      id: i.id,
+      communityId: i.community_id,
+      code: i.code,
+      createdBy: i.created_by,
+      invitedUserId: i.invited_user_id,
+      maxUses: i.max_uses,
+      usesCount: i.uses_count || 0,
+      revoked: !!i.revoked,
+      expiresAt: i.expires_at,
+      createdAt: i.created_at,
+    }));
+  },
+
+  async findCommunityInviteByCode(code) {
+    const rows = await supabaseClient.select(
+      'community_invitations',
+      `code=eq.${enc(code)}&revoked=eq.false&limit=1`
+    );
+    const i = rows?.[0];
+    if (!i) return null;
+    return {
+      id: i.id,
+      communityId: i.community_id,
+      code: i.code,
+      createdBy: i.created_by,
+      invitedUserId: i.invited_user_id,
+      maxUses: i.max_uses,
+      usesCount: i.uses_count || 0,
+      revoked: !!i.revoked,
+      expiresAt: i.expires_at,
+      createdAt: i.created_at,
+    };
+  },
+
+  async createCommunityInvite(inv) {
+    await supabaseClient.insert('community_invitations', {
+      id: inv.id,
+      community_id: inv.communityId,
+      code: inv.code,
+      created_by: inv.createdBy,
+      invited_user_id: inv.invitedUserId,
+      max_uses: inv.maxUses,
+      uses_count: inv.usesCount,
+      revoked: false,
+      expires_at: inv.expiresAt,
+      created_at: inv.createdAt,
+    });
+  },
+
+  async incrementInviteUses(inviteId, nextCount) {
+    await supabaseClient.update('community_invitations', `id=eq.${enc(inviteId)}`, {
+      uses_count: nextCount,
+    });
+  },
+
+  async revokeCommunityInvite(communityId, inviteId) {
+    await supabaseClient.update(
+      'community_invitations',
+      `id=eq.${enc(inviteId)}&community_id=eq.${enc(communityId)}`,
+      { revoked: true }
+    );
+  },
+
+  async listCommunityReports(communityId) {
+    const rows = await supabaseClient.select(
+      'moderation_reports',
+      `community_id=eq.${enc(communityId)}&order=created_at.desc`
+    );
+    return (rows || []).map((r) => ({
+      id: r.id,
+      reporterId: r.reporter_id,
+      targetUserId: r.target_user_id,
+      messageId: r.message_id,
+      communityId: r.community_id,
+      scope: r.scope,
+      reason: r.reason,
+      status: r.status,
+      resolvedBy: r.resolved_by,
+      resolvedAt: r.resolved_at,
+      resolutionNote: r.resolution_note,
+      createdAt: r.created_at,
+    }));
+  },
+
+  async resolveCommunityReport(communityId, reportId, patch) {
+    await supabaseClient.update(
+      'moderation_reports',
+      `id=eq.${enc(reportId)}&community_id=eq.${enc(communityId)}`,
+      {
+        status: patch.status,
+        resolved_by: patch.resolvedBy,
+        resolved_at: patch.resolvedAt,
+        resolution_note: patch.resolutionNote,
+      }
+    );
+  },
 };

@@ -156,79 +156,148 @@ router.post('/sync', requireAuth, async (req, res, next) => {
  * Edit break records ONLY.
  * Users CANNOT increase verified study time beyond the original recorded active time.
  */
-router.patch('/:id/breaks', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const idx = db.sessions.findIndex(
-    (s) => s.id === req.params.id && s.userId === req.user.userId
-  );
-  if (idx === -1) return res.status(404).json({ error: 'Session not found' });
+router.patch('/:id/breaks', requireAuth, async (req, res, next) => {
+  try {
+    if (cloudStore.isEnabled()) {
+      const session = await cloudStore.getSessionById(req.user.userId, req.params.id);
+      if (!session) return res.status(404).json({ error: 'Session not found' });
 
-  const session = db.sessions[idx];
-  const rawBreaks = Array.isArray(req.body.breaks) ? req.body.breaks : [];
-  const totalSpanSec = Math.max(
-    0,
-    Math.round((new Date(session.endedAt).getTime() - new Date(session.startedAt).getTime()) / 1000)
-  );
-  const originalMaxStudy = session.grossActiveSeconds ?? (session.verifiedStudySeconds + session.verifiedBreakSeconds);
-  const studyCeiling = session.initialVerifiedStudySeconds ?? session.verifiedStudySeconds;
+      const rawBreaks = Array.isArray(req.body.breaks) ? req.body.breaks : [];
+      const totalSpanSec = Math.max(
+        0,
+        Math.round((new Date(session.endedAt).getTime() - new Date(session.startedAt).getTime()) / 1000)
+      );
+      const originalMaxStudy = session.grossActiveSeconds ?? (session.verifiedStudySeconds + session.verifiedBreakSeconds);
+      const studyCeiling = session.initialVerifiedStudySeconds ?? session.verifiedStudySeconds;
 
-  let newBreakSec = 0;
-  const cleanBreaks = rawBreaks.map((b) => {
-    const dur = Math.max(0, Math.min(totalSpanSec, Math.round(Number(b.durationSeconds) || 0)));
-    newBreakSec += dur;
-    return {
-      id: b.id || `brk_${crypto.randomUUID().slice(0, 6)}`,
-      startedAt: b.startedAt || session.startedAt,
-      endedAt: b.endedAt || session.endedAt,
-      durationSeconds: dur,
-      isManual: b.isManual !== false,
+      let newBreakSec = 0;
+      const cleanBreaks = rawBreaks.map((b) => {
+        const dur = Math.max(0, Math.min(totalSpanSec, Math.round(Number(b.durationSeconds) || 0)));
+        newBreakSec += dur;
+        return {
+          id: b.id || `brk_${crypto.randomUUID().slice(0, 6)}`,
+          startedAt: b.startedAt || session.startedAt,
+          endedAt: b.endedAt || session.endedAt,
+          durationSeconds: dur,
+          isManual: b.isManual !== false,
+        };
+      });
+
+      newBreakSec = Math.min(totalSpanSec, newBreakSec);
+      const recalculatedStudy = Math.max(0, Math.min(studyCeiling, originalMaxStudy - newBreakSec));
+
+      await cloudStore.updateSessionBreaks(req.user.userId, session.id, {
+        breaks: cleanBreaks,
+        verifiedBreakSeconds: newBreakSec,
+        verifiedStudySeconds: recalculatedStudy,
+      });
+
+      const updated = {
+        ...session,
+        breaks: cleanBreaks,
+        verifiedBreakSeconds: newBreakSec,
+        verifiedStudySeconds: recalculatedStudy,
+      };
+      const allUserSessions = await cloudStore.listUserSessions(req.user.userId);
+      return res.json({
+        session: updated,
+        stats: computeUserStats(req.user.userId, allUserSessions),
+      });
+    }
+
+    const db = studyDb.read();
+    const idx = db.sessions.findIndex(
+      (s) => s.id === req.params.id && s.userId === req.user.userId
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Session not found' });
+
+    const session = db.sessions[idx];
+    const rawBreaks = Array.isArray(req.body.breaks) ? req.body.breaks : [];
+    const totalSpanSec = Math.max(
+      0,
+      Math.round((new Date(session.endedAt).getTime() - new Date(session.startedAt).getTime()) / 1000)
+    );
+    const originalMaxStudy = session.grossActiveSeconds ?? (session.verifiedStudySeconds + session.verifiedBreakSeconds);
+    const studyCeiling = session.initialVerifiedStudySeconds ?? session.verifiedStudySeconds;
+
+    let newBreakSec = 0;
+    const cleanBreaks = rawBreaks.map((b) => {
+      const dur = Math.max(0, Math.min(totalSpanSec, Math.round(Number(b.durationSeconds) || 0)));
+      newBreakSec += dur;
+      return {
+        id: b.id || `brk_${crypto.randomUUID().slice(0, 6)}`,
+        startedAt: b.startedAt || session.startedAt,
+        endedAt: b.endedAt || session.endedAt,
+        durationSeconds: dur,
+        isManual: b.isManual !== false,
+      };
+    });
+
+    newBreakSec = Math.min(totalSpanSec, newBreakSec);
+    const recalculatedStudy = Math.max(
+      0,
+      Math.min(studyCeiling, originalMaxStudy - newBreakSec)
+    );
+
+    db.sessions[idx] = {
+      ...session,
+      breaks: cleanBreaks,
+      verifiedBreakSeconds: newBreakSec,
+      verifiedStudySeconds: recalculatedStudy,
     };
-  });
 
-  newBreakSec = Math.min(totalSpanSec, newBreakSec);
-  // Recalculate study time, strictly capped at original recorded study ceiling
-  const recalculatedStudy = Math.max(
-    0,
-    Math.min(studyCeiling, originalMaxStudy - newBreakSec)
-  );
-
-  db.sessions[idx] = {
-    ...session,
-    breaks: cleanBreaks,
-    verifiedBreakSeconds: newBreakSec,
-    verifiedStudySeconds: recalculatedStudy,
-  };
-
-  studyDb.write(db);
-  res.json({
-    session: db.sessions[idx],
-    stats: computeUserStats(req.user.userId, db.sessions),
-  });
+    studyDb.write(db);
+    res.json({
+      session: db.sessions[idx],
+      stats: computeUserStats(req.user.userId, db.sessions),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
  * Edit subject, topics, tasks, and notes ONLY.
  */
-router.patch('/:id/notes', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const idx = db.sessions.findIndex(
-    (s) => s.id === req.params.id && s.userId === req.user.userId
-  );
-  if (idx === -1) return res.status(404).json({ error: 'Session not found' });
+router.patch('/:id/notes', requireAuth, async (req, res, next) => {
+  try {
+    if (cloudStore.isEnabled()) {
+      const session = await cloudStore.getSessionById(req.user.userId, req.params.id);
+      if (!session) return res.status(404).json({ error: 'Session not found' });
+      const patch = {
+        subjectId: req.body.subjectId !== undefined ? req.body.subjectId : session.subjectId,
+        subjectName: req.body.subjectName !== undefined ? String(req.body.subjectName).slice(0, 80) : session.subjectName,
+        topicsCovered: Array.isArray(req.body.topicsCovered) ? req.body.topicsCovered : session.topicsCovered,
+        topicsRemaining: Array.isArray(req.body.topicsRemaining) ? req.body.topicsRemaining : session.topicsRemaining,
+        tasksCompleted: Array.isArray(req.body.tasksCompleted) ? req.body.tasksCompleted : session.tasksCompleted,
+        notes: req.body.notes !== undefined ? String(req.body.notes).slice(0, 4000) : session.notes,
+      };
+      await cloudStore.updateSessionNotes(req.user.userId, session.id, patch);
+      return res.json({ session: { ...session, ...patch } });
+    }
 
-  const session = db.sessions[idx];
-  db.sessions[idx] = {
-    ...session,
-    subjectId: req.body.subjectId !== undefined ? req.body.subjectId : session.subjectId,
-    subjectName: req.body.subjectName !== undefined ? String(req.body.subjectName).slice(0, 80) : session.subjectName,
-    topicsCovered: Array.isArray(req.body.topicsCovered) ? req.body.topicsCovered : session.topicsCovered,
-    topicsRemaining: Array.isArray(req.body.topicsRemaining) ? req.body.topicsRemaining : session.topicsRemaining,
-    tasksCompleted: Array.isArray(req.body.tasksCompleted) ? req.body.tasksCompleted : session.tasksCompleted,
-    notes: req.body.notes !== undefined ? String(req.body.notes).slice(0, 4000) : session.notes,
-  };
+    const db = studyDb.read();
+    const idx = db.sessions.findIndex(
+      (s) => s.id === req.params.id && s.userId === req.user.userId
+    );
+    if (idx === -1) return res.status(404).json({ error: 'Session not found' });
 
-  studyDb.write(db);
-  res.json({ session: db.sessions[idx] });
+    const session = db.sessions[idx];
+    db.sessions[idx] = {
+      ...session,
+      subjectId: req.body.subjectId !== undefined ? req.body.subjectId : session.subjectId,
+      subjectName: req.body.subjectName !== undefined ? String(req.body.subjectName).slice(0, 80) : session.subjectName,
+      topicsCovered: Array.isArray(req.body.topicsCovered) ? req.body.topicsCovered : session.topicsCovered,
+      topicsRemaining: Array.isArray(req.body.topicsRemaining) ? req.body.topicsRemaining : session.topicsRemaining,
+      tasksCompleted: Array.isArray(req.body.tasksCompleted) ? req.body.tasksCompleted : session.tasksCompleted,
+      notes: req.body.notes !== undefined ? String(req.body.notes).slice(0, 4000) : session.notes,
+    };
+
+    studyDb.write(db);
+    res.json({ session: db.sessions[idx] });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

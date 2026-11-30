@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'crypto';
 import { studyDb, resolveAvatarUrl } from '../services/studyDb.js';
 import { requireAuth } from '../middleware/auth.js';
+import { cloudStore } from '../services/cloudStore.js';
 
 const router = express.Router();
 const chatClients = new Map(); // userId -> Set<res>
@@ -87,94 +88,157 @@ router.get('/stream', requireAuth, (req, res) => {
 });
 
 // List private 1-to-1 conversations (metadata only; messages are stored locally in IndexedDB)
-router.get('/conversations', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
+router.get('/conversations', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    if (cloudStore.isEnabled()) {
+      const snap = await cloudStore.getSocialSnapshot(selfId);
+      const blockedSet = new Set();
+      for (const b of snap.userBlocks) {
+        if (b.blockerId === selfId) blockedSet.add(b.blockedId);
+        if (b.blockedId === selfId) blockedSet.add(b.blockerId);
+      }
+      const conversations = snap.friendships
+        .map((f) => f.friendId)
+        .filter((fid) => !blockedSet.has(fid))
+        .map((fid) => {
+          const friend = snap.users.find((u) => u.id === fid);
+          if (!friend) return null;
+          const presence = snap.livePresence[fid];
+          return {
+            conversationId: getConversationId(selfId, fid),
+            friend: {
+              id: friend.id,
+              username: friend.username,
+              displayName: friend.displayName,
+              avatarId: friend.avatarId || 'avatar-01',
+              avatarUrl: resolveAvatarUrl(friend),
+              isStudyingNow: !!(presence?.isStudying && friend.privacy?.showLiveStatus !== false),
+              liveLocation: presence?.isStudying ? presence.location : null,
+            },
+            lastMessage: null,
+            unreadCount: 0,
+          };
+        })
+        .filter(Boolean);
+      return res.json({ conversations, storageMode: 'local-indexeddb' });
+    }
 
-  const friendIds = db.friendships
-    .filter((f) => f.userId === selfId)
-    .map((f) => f.friendId)
-    .filter((fid) => !isBlockedBetween(db, selfId, fid));
+    const db = studyDb.read();
+    const friendIds = db.friendships
+      .filter((f) => f.userId === selfId)
+      .map((f) => f.friendId)
+      .filter((fid) => !isBlockedBetween(db, selfId, fid));
 
-  const conversations = friendIds
-    .map((fid) => {
-      const friend = db.users.find((u) => u.id === fid);
-      if (!friend) return null;
-      const convId = getConversationId(selfId, fid);
-      const presence = db.livePresence[fid];
+    const conversations = friendIds
+      .map((fid) => {
+        const friend = db.users.find((u) => u.id === fid);
+        if (!friend) return null;
+        const convId = getConversationId(selfId, fid);
+        const presence = db.livePresence[fid];
 
-      return {
-        conversationId: convId,
-        friend: {
-          id: friend.id,
-          username: friend.username,
-          displayName: friend.displayName,
-          avatarId: friend.avatarId || 'avatar-01',
-          avatarUrl: resolveAvatarUrl(friend),
-          isStudyingNow: !!(presence?.isStudying && friend.privacy?.showLiveStatus !== false),
-          liveLocation: presence?.isStudying ? presence.location : null,
-        },
-        lastMessage: null,
-        unreadCount: 0,
-      };
-    })
-    .filter(Boolean);
+        return {
+          conversationId: convId,
+          friend: {
+            id: friend.id,
+            username: friend.username,
+            displayName: friend.displayName,
+            avatarId: friend.avatarId || 'avatar-01',
+            avatarUrl: resolveAvatarUrl(friend),
+            isStudyingNow: !!(presence?.isStudying && friend.privacy?.showLiveStatus !== false),
+            liveLocation: presence?.isStudying ? presence.location : null,
+          },
+          lastMessage: null,
+          unreadCount: 0,
+        };
+      })
+      .filter(Boolean);
 
-  res.json({ conversations, storageMode: 'local-indexeddb' });
+    res.json({ conversations, storageMode: 'local-indexeddb' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Get messages for a 1-to-1 conversation (access check only; history lives in local IndexedDB)
-router.get('/conversations/:friendId/messages', requireAuth, (req, res) => {
-  const db = studyDb.read();
-  const selfId = req.user.userId;
-  const friendId = req.params.friendId;
+router.get('/conversations/:friendId/messages', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const friendId = req.params.friendId;
 
-  if (!areFriends(db, selfId, friendId)) {
-    return res.status(403).json({ error: 'You can only message accepted friends' });
-  }
-  if (isBlockedBetween(db, selfId, friendId)) {
-    return res.status(403).json({ error: 'Conversation is blocked' });
-  }
+    if (cloudStore.isEnabled()) {
+      if (!(await cloudStore.areFriends(selfId, friendId))) {
+        return res.status(403).json({ error: 'You can only message accepted friends' });
+      }
+      if (await cloudStore.isBlockedBetween(selfId, friendId)) {
+        return res.status(403).json({ error: 'Conversation is blocked' });
+      }
+      return res.json({ conversationId: getConversationId(selfId, friendId), messages: [], storageMode: 'local-indexeddb' });
+    }
 
-  const convId = getConversationId(selfId, friendId);
-  res.json({ conversationId: convId, messages: [], storageMode: 'local-indexeddb' });
+    const db = studyDb.read();
+    if (!areFriends(db, selfId, friendId)) {
+      return res.status(403).json({ error: 'You can only message accepted friends' });
+    }
+    if (isBlockedBetween(db, selfId, friendId)) {
+      return res.status(403).json({ error: 'Conversation is blocked' });
+    }
+
+    const convId = getConversationId(selfId, friendId);
+    res.json({ conversationId: convId, messages: [], storageMode: 'local-indexeddb' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Relay private message in real time via SSE (NEVER persisted to cloud/server DB)
-router.post('/conversations/:friendId/messages', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const friendId = req.params.friendId;
-  const body = String(req.body?.body || '').trim();
+router.post('/conversations/:friendId/messages', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const friendId = req.params.friendId;
+    const body = String(req.body?.body || '').trim();
 
-  if (!body || body.length > 1000) {
-    return res.status(400).json({ error: 'Message must be 1–1000 characters' });
-  }
-  if (!checkRateLimit(selfId)) {
-    return res.status(429).json({ error: 'Too many messages. Please slow down.' });
-  }
+    if (!body || body.length > 1000) {
+      return res.status(400).json({ error: 'Message must be 1–1000 characters' });
+    }
+    if (!checkRateLimit(selfId)) {
+      return res.status(429).json({ error: 'Too many messages. Please slow down.' });
+    }
 
-  const db = studyDb.read();
-  if (!areFriends(db, selfId, friendId)) {
-    return res.status(403).json({ error: 'You can only message accepted friends' });
-  }
-  if (isBlockedBetween(db, selfId, friendId)) {
-    return res.status(403).json({ error: 'Cannot message a blocked user' });
-  }
+    if (cloudStore.isEnabled()) {
+      if (!(await cloudStore.areFriends(selfId, friendId))) {
+        return res.status(403).json({ error: 'You can only message accepted friends' });
+      }
+      if (await cloudStore.isBlockedBetween(selfId, friendId)) {
+        return res.status(403).json({ error: 'Cannot message a blocked user' });
+      }
+    } else {
+      const db = studyDb.read();
+      if (!areFriends(db, selfId, friendId)) {
+        return res.status(403).json({ error: 'You can only message accepted friends' });
+      }
+      if (isBlockedBetween(db, selfId, friendId)) {
+        return res.status(403).json({ error: 'Cannot message a blocked user' });
+      }
+    }
 
-  const convId = getConversationId(selfId, friendId);
-  const msg = {
-    id: `pm_${crypto.randomUUID().slice(0, 10)}`,
-    conversationId: convId,
-    senderId: selfId,
-    recipientId: friendId,
-    body,
-    readAt: null,
-    createdAt: new Date().toISOString(),
-  };
+    const convId = getConversationId(selfId, friendId);
+    const msg = {
+      id: `pm_${crypto.randomUUID().slice(0, 10)}`,
+      conversationId: convId,
+      senderId: selfId,
+      recipientId: friendId,
+      body,
+      readAt: null,
+      createdAt: new Date().toISOString(),
+    };
 
-  broadcastToUser(selfId, 'private_message', msg);
-  broadcastToUser(friendId, 'private_message', msg);
-  res.status(201).json({ message: msg, storageMode: 'local-indexeddb' });
+    broadcastToUser(selfId, 'private_message', msg);
+    broadcastToUser(friendId, 'private_message', msg);
+    res.status(201).json({ message: msg, storageMode: 'local-indexeddb' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Community Chat (main room)
@@ -258,82 +322,108 @@ router.post('/community', requireAuth, (req, res) => {
 });
 
 // Safety: List Blocked Users, Block & Report
-router.get('/blocks', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const db = studyDb.read();
-  const blocked = (db.userBlocks || [])
-    .filter((b) => b.blockerId === selfId)
-    .map((b) => {
-      const u = db.users.find((usr) => usr.id === b.blockedId);
-      if (!u) return null;
-      return {
-        id: b.id,
-        userId: u.id,
-        username: u.username,
-        displayName: u.displayName,
-        avatarUrl: resolveAvatarUrl(u),
-        createdAt: b.createdAt,
-      };
-    })
-    .filter(Boolean);
-  res.json({ blockedUsers: blocked });
-});
-
-router.post('/block', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const { targetUserId, block = true } = req.body || {};
-  if (!targetUserId || targetUserId === selfId) {
-    return res.status(400).json({ error: 'Valid targetUserId required' });
-  }
-
-  const db = studyDb.read();
-  if (block) {
-    if (!db.userBlocks.some((b) => b.blockerId === selfId && b.blockedId === targetUserId)) {
-      db.userBlocks.push({
-        id: `blk_${crypto.randomUUID().slice(0, 8)}`,
-        blockerId: selfId,
-        blockedId: targetUserId,
-        createdAt: new Date().toISOString(),
-      });
+router.get('/blocks', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    if (cloudStore.isEnabled()) {
+      const blockedUsers = await cloudStore.listBlockedUsers(selfId);
+      return res.json({ blockedUsers });
     }
-  } else {
-    db.userBlocks = db.userBlocks.filter(
-      (b) => !(b.blockerId === selfId && b.blockedId === targetUserId)
-    );
+    const db = studyDb.read();
+    const blocked = (db.userBlocks || [])
+      .filter((b) => b.blockerId === selfId)
+      .map((b) => {
+        const u = db.users.find((usr) => usr.id === b.blockedId);
+        if (!u) return null;
+        return {
+          id: b.id,
+          userId: u.id,
+          username: u.username,
+          displayName: u.displayName,
+          avatarUrl: resolveAvatarUrl(u),
+          createdAt: b.createdAt,
+        };
+      })
+      .filter(Boolean);
+    res.json({ blockedUsers: blocked });
+  } catch (err) {
+    next(err);
   }
-
-  studyDb.write(db);
-  res.json({ targetUserId, blocked: !!block });
 });
 
-router.post('/report', requireAuth, (req, res) => {
-  const selfId = req.user.userId;
-  const { targetUserId = null, messageId = null, communityId = null, scope = 'community', reason = '' } = req.body || {};
-  const cleanReason = String(reason).trim();
+router.post('/block', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const { targetUserId, block = true } = req.body || {};
+    if (!targetUserId || targetUserId === selfId) {
+      return res.status(400).json({ error: 'Valid targetUserId required' });
+    }
 
-  if (cleanReason.length < 3 || cleanReason.length > 500) {
-    return res.status(400).json({ error: 'Please provide a brief reason (3–500 characters)' });
+    if (cloudStore.isEnabled()) {
+      await cloudStore.setUserBlock(selfId, targetUserId, !!block, `blk_${crypto.randomUUID().slice(0, 8)}`);
+      return res.json({ targetUserId, blocked: !!block });
+    }
+
+    const db = studyDb.read();
+    if (block) {
+      if (!db.userBlocks.some((b) => b.blockerId === selfId && b.blockedId === targetUserId)) {
+        db.userBlocks.push({
+          id: `blk_${crypto.randomUUID().slice(0, 8)}`,
+          blockerId: selfId,
+          blockedId: targetUserId,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    } else {
+      db.userBlocks = db.userBlocks.filter(
+        (b) => !(b.blockerId === selfId && b.blockedId === targetUserId)
+      );
+    }
+
+    studyDb.write(db);
+    res.json({ targetUserId, blocked: !!block });
+  } catch (err) {
+    next(err);
   }
-  if (!['private_chat', 'community', 'profile'].includes(scope)) {
-    return res.status(400).json({ error: 'Invalid report scope' });
+});
+
+router.post('/report', requireAuth, async (req, res, next) => {
+  try {
+    const selfId = req.user.userId;
+    const { targetUserId = null, messageId = null, communityId = null, scope = 'community', reason = '' } = req.body || {};
+    const cleanReason = String(reason).trim();
+
+    if (cleanReason.length < 3 || cleanReason.length > 500) {
+      return res.status(400).json({ error: 'Please provide a brief reason (3–500 characters)' });
+    }
+    if (!['private_chat', 'community', 'profile'].includes(scope)) {
+      return res.status(400).json({ error: 'Invalid report scope' });
+    }
+
+    const report = {
+      id: `rep_${crypto.randomUUID().slice(0, 8)}`,
+      reporterId: selfId,
+      targetUserId,
+      messageId,
+      communityId,
+      scope,
+      reason: cleanReason,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+
+    if (cloudStore.isEnabled()) {
+      await cloudStore.createModerationReport(report);
+      return res.status(201).json({ report });
+    }
+
+    const db = studyDb.read();
+    db.moderationReports.push(report);
+    studyDb.write(db);
+    res.status(201).json({ report });
+  } catch (err) {
+    next(err);
   }
-
-  const db = studyDb.read();
-  const report = {
-    id: `rep_${crypto.randomUUID().slice(0, 8)}`,
-    reporterId: selfId,
-    targetUserId,
-    messageId,
-    communityId,
-    scope,
-    reason: cleanReason,
-    status: 'open',
-    createdAt: new Date().toISOString(),
-  };
-
-  db.moderationReports.push(report);
-  studyDb.write(db);
-  res.status(201).json({ report });
 });
 
 export default router;
