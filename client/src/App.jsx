@@ -13,6 +13,7 @@ import {
   saveLocalCommunityMessage,
   deleteLocalCommunityMessage,
 } from './utils/chatIndexedDb';
+import { connectSupabaseRealtime } from './utils/realtimeClient';
 
 import SakuraPetals from './components/SakuraPetals';
 import AuthScreen, { OnboardingModal } from './components/AuthScreen';
@@ -104,7 +105,7 @@ export default function App() {
     return () => clearInterval(hb);
   }, [auth.user, timer.state.status, timer.state.location, timer.state.customLocation, timer.state.subjectName, timer.state.mode, timer.state.startedAt, handlePresenceChange]);
 
-  // Realtime SSE presence subscription + 20s fallback poll
+  // Realtime presence & chat subscription (Supabase Realtime WebSocket in cloud, SSE fallback locally)
   useEffect(() => {
     if (!auth.user) return;
     refreshPresence();
@@ -112,6 +113,41 @@ export default function App() {
 
     let es = null;
     let chatEs = null;
+    let closeSupabaseWs = null;
+    let cancelled = false;
+
+    const handleIncomingChatEvent = async (eventName, payload) => {
+      if (!payload) return;
+      if (eventName === 'private_message') {
+        await saveLocalPrivateMessage(auth.user?.id, payload);
+        setRealtimeEvent({ type: 'private_message', payload });
+        if (payload.senderId !== auth.user?.id) {
+          setSocialBadge((c) => c + 1);
+        }
+      } else if (eventName === 'community_message') {
+        await saveLocalCommunityMessage(auth.user?.id, payload);
+        setRealtimeEvent({ type: 'community_message', payload });
+      } else if (eventName === 'community_message_deleted') {
+        await deleteLocalCommunityMessage(auth.user?.id, payload.messageId);
+        setRealtimeEvent({ type: 'community_message_deleted', payload });
+      }
+    };
+
+    studyApi
+      .getAuthConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        if (cfg?.realtime?.url && cfg?.realtime?.anonKey) {
+          closeSupabaseWs = connectSupabaseRealtime({
+            url: cfg.realtime.url,
+            anonKey: cfg.realtime.anonKey,
+            userId: auth.user.id,
+            onEvent: handleIncomingChatEvent,
+          });
+        }
+      })
+      .catch(() => {});
+
     if (typeof EventSource !== 'undefined') {
       try {
         es = new EventSource('/api/social/presence/stream');
@@ -129,29 +165,22 @@ export default function App() {
         try {
           chatEs = new EventSource(`/api/chat/stream?token=${encodeURIComponent(token)}`);
           chatEs.addEventListener('private_message', (e) => {
-            const payload = JSON.parse(e.data || '{}');
-            saveLocalPrivateMessage(auth.user?.id, payload);
-            setRealtimeEvent({ type: 'private_message', payload });
-            if (payload.senderId !== auth.user?.id) {
-              setSocialBadge((c) => c + 1);
-            }
+            handleIncomingChatEvent('private_message', JSON.parse(e.data || '{}'));
           });
           chatEs.addEventListener('community_message', (e) => {
-            const payload = JSON.parse(e.data || '{}');
-            saveLocalCommunityMessage(auth.user?.id, payload);
-            setRealtimeEvent({ type: 'community_message', payload });
+            handleIncomingChatEvent('community_message', JSON.parse(e.data || '{}'));
           });
           chatEs.addEventListener('community_message_deleted', (e) => {
-            const payload = JSON.parse(e.data || '{}');
-            deleteLocalCommunityMessage(auth.user?.id, payload.messageId);
-            setRealtimeEvent({ type: 'community_message_deleted', payload });
+            handleIncomingChatEvent('community_message_deleted', JSON.parse(e.data || '{}'));
           });
         } catch {}
       }
     }
 
     return () => {
+      cancelled = true;
       clearInterval(pollId);
+      if (closeSupabaseWs) closeSupabaseWs();
       if (es) es.close();
       if (chatEs) chatEs.close();
     };

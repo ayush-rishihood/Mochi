@@ -10,6 +10,7 @@ import {
 import { signToken, requireAuth } from '../middleware/auth.js';
 import { validateProfilePatch } from '../services/validation.js';
 import { cloudStore } from '../services/cloudStore.js';
+import { getSupabaseBaseUrl, isSupabaseConfigured } from '../services/supabaseClient.js';
 
 const router = express.Router();
 
@@ -89,9 +90,14 @@ async function verifyGoogleIdToken(idToken) {
 }
 
 router.get('/config', (req, res) => {
+  const anonKey = String(process.env.SUPABASE_ANON_KEY || '').trim();
+  const baseUrl = getSupabaseBaseUrl();
   res.json({
     googleClientId: process.env.VITE_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
     authMode: 'google-only',
+    realtime: isSupabaseConfigured() && anonKey && baseUrl
+      ? { url: baseUrl, anonKey }
+      : null,
   });
 });
 

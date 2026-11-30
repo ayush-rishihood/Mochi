@@ -780,7 +780,7 @@ router.post('/:id/messages', requireAuth, async (req, res, next) => {
       },
     };
 
-    broadcastCommunity('community_message', enriched);
+    await broadcastCommunity('community_message', enriched);
     res.status(201).json({ message: enriched, storageMode: 'local-indexeddb' });
   } catch (err) {
     next(err);
@@ -800,7 +800,7 @@ router.delete('/:id/messages/:messageId', requireAuth, async (req, res, next) =>
       return res.status(403).json({ error: 'Not authorized to delete this message' });
     }
 
-    broadcastCommunity('community_message_deleted', { communityId: comm.id, messageId: req.params.messageId });
+    await broadcastCommunity('community_message_deleted', { communityId: comm.id, messageId: req.params.messageId });
     res.json({ deleted: true, messageId: req.params.messageId });
   } catch (err) {
     next(err);

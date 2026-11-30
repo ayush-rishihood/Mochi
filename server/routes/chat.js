@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { studyDb, resolveAvatarUrl } from '../services/studyDb.js';
 import { requireAuth } from '../middleware/auth.js';
 import { cloudStore } from '../services/cloudStore.js';
+import { broadcastRealtime } from '../services/supabaseClient.js';
 
 const router = express.Router();
 const chatClients = new Map(); // userId -> Set<res>
@@ -18,20 +19,22 @@ function checkRateLimit(userId, maxPer30s = 12) {
   return true;
 }
 
-function broadcastToUser(userId, event, data) {
+async function broadcastToUser(userId, event, data) {
   const set = chatClients.get(userId);
-  if (!set) return;
-  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of set) {
-    try {
-      res.write(payload);
-    } catch {
-      set.delete(res);
+  if (set) {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of set) {
+      try {
+        res.write(payload);
+      } catch {
+        set.delete(res);
+      }
     }
   }
+  await broadcastRealtime(`user:${userId}`, event, data);
 }
 
-export function broadcastCommunity(event, data) {
+export async function broadcastCommunity(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const set of chatClients.values()) {
     for (const res of set) {
@@ -42,6 +45,7 @@ export function broadcastCommunity(event, data) {
       }
     }
   }
+  await broadcastRealtime('community:global', event, data);
 }
 
 function isBlockedBetween(db, userA, userB) {
@@ -233,8 +237,10 @@ router.post('/conversations/:friendId/messages', requireAuth, async (req, res, n
       createdAt: new Date().toISOString(),
     };
 
-    broadcastToUser(selfId, 'private_message', msg);
-    broadcastToUser(friendId, 'private_message', msg);
+    await Promise.all([
+      broadcastToUser(selfId, 'private_message', msg),
+      broadcastToUser(friendId, 'private_message', msg),
+    ]);
     res.status(201).json({ message: msg, storageMode: 'local-indexeddb' });
   } catch (err) {
     next(err);

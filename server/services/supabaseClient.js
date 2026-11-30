@@ -20,13 +20,39 @@ function getHeaders(extra = {}) {
   };
 }
 
-function restUrl(table, query = '') {
-  const base = String(process.env.SUPABASE_URL || '')
+export function getSupabaseBaseUrl() {
+  return String(process.env.SUPABASE_URL || '')
     .trim()
     .replace(/^["']|["']$/g, '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '');
+}
+
+function restUrl(table, query = '') {
+  const base = getSupabaseBaseUrl();
   return `${base}/rest/v1/${table}${query ? `?${query}` : ''}`;
+}
+
+export async function broadcastRealtime(topic, event, payload) {
+  if (!isSupabaseConfigured()) return;
+  const base = getSupabaseBaseUrl();
+  const key = String(process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  try {
+    await fetch(`${base}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        ...(key.startsWith('eyJ') ? { Authorization: `Bearer ${key}` } : {}),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: [{ topic, event, payload }],
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    // Non-fatal: local SSE still works if in single-node mode
+  }
 }
 
 export async function supabaseRequest(table, { method = 'GET', query = '', body = null, prefer = '' } = {}) {

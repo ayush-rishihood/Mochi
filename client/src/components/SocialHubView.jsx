@@ -140,17 +140,18 @@ export default function SocialHubView({
   useEffect(() => {
     if (!realtimeEvent) return;
     if (realtimeEvent.type === 'private_message') {
-      loadConversations();
+      const msg = realtimeEvent.payload;
       if (
         activeFriend?.id &&
-        (realtimeEvent.payload?.senderId === activeFriend.id ||
-          realtimeEvent.payload?.recipientId === activeFriend.id)
+        (msg?.senderId === activeFriend.id || msg?.recipientId === activeFriend.id)
       ) {
+        markLocalConversationRead(user?.id, msg.conversationId).then(() => loadConversations());
         setPrivateMessages((prev) =>
-          prev.some((m) => m.id === realtimeEvent.payload.id)
-            ? prev
-            : [...prev, realtimeEvent.payload]
+          prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
         );
+        onClearUnread?.();
+      } else {
+        loadConversations();
       }
     } else if (realtimeEvent.type === 'community_message') {
       setCommunityMessages((prev) =>
