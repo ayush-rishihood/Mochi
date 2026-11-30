@@ -133,7 +133,7 @@ export default function NavShell({
                   <span className="flex-1 text-left">{item.label}</span>
                   {item.id === 'social' && socialBadge > 0 && (
                     <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-bold">
-                      {socialBadge}
+                      +{socialBadge}
                     </span>
                   )}
                 </button>
@@ -165,8 +165,6 @@ export default function NavShell({
             >
               {!isOnline ? (
                 <WifiOff className="w-3.5 h-3.5 text-[var(--warning)]" />
-              ) : syncing ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
               ) : (
                 <Wifi className="w-3.5 h-3.5 text-[var(--success)]" />
               )}
@@ -279,12 +277,17 @@ export default function NavShell({
             <button
               key={item.id}
               onClick={() => onSelectTab(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-medium transition ${
+              className={`relative flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-medium transition ${
                 active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <item.icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : ''}`} />
               <span>{item.label}</span>
+              {item.id === 'social' && socialBadge > 0 && (
+                <span className="absolute top-0.5 right-1 px-1 py-0.2 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[9px] font-bold leading-tight">
+                  +{socialBadge}
+                </span>
+              )}
             </button>
           );
         })}

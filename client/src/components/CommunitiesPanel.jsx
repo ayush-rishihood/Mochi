@@ -83,7 +83,7 @@ export default function CommunitiesPanel({ user, realtimeEvent, onSelectUserProf
   const chatEndRef = useRef(null);
 
   const loadCommunities = useCallback(async () => {
-    setLoading(true);
+    setLoading((prev) => prev && communities.length === 0);
     setErrorMsg('');
     try {
       const res = await studyApi.listCommunities({

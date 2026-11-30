@@ -12,6 +12,7 @@ import {
   saveLocalPrivateMessage,
   saveLocalCommunityMessage,
   deleteLocalCommunityMessage,
+  getLocalConversationSummaries,
 } from './utils/chatIndexedDb';
 import { connectSupabaseRealtime } from './utils/realtimeClient';
 
@@ -85,6 +86,17 @@ export default function App() {
     }
     if (auth.user?.defaultTimerMode && timer.state.status === 'idle') {
       timer.setConfig({ mode: auth.user.defaultTimerMode });
+    }
+    if (auth.user?.id) {
+      getLocalConversationSummaries(auth.user.id)
+        .then((summaries) => {
+          let total = 0;
+          for (const entry of summaries.values()) total += entry.unreadCount || 0;
+          setSocialBadge(total);
+        })
+        .catch(() => {});
+    } else {
+      setSocialBadge(0);
     }
   }, [auth.user?.id]);
 
@@ -381,7 +393,7 @@ export default function App() {
           <SocialHubView
             user={auth.user}
             realtimeEvent={realtimeEvent}
-            onClearUnread={() => setSocialBadge(0)}
+            onClearUnread={(count = 0) => setSocialBadge(count)}
             onSelectUserProfile={async (uid) => {
               try {
                 const res = await studyApi.getPublicUser(uid);

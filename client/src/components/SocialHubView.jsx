@@ -63,6 +63,7 @@ export default function SocialHubView({
   const [communityInput, setCommunityInput] = useState('');
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [confirmRemoveId, setConfirmRemoveId] = useState(null);
 
   const chatEndRef = useRef(null);
 
@@ -94,28 +95,30 @@ export default function SocialHubView({
           return tb - ta;
         });
       setConversations(merged);
+      const unreadSum = merged.reduce((s, c) => s + (c.unreadCount || 0), 0);
+      onClearUnread?.(unreadSum);
       if (!activeFriend && merged.length > 0) {
         setActiveFriend(merged[0].friend);
       }
     } catch {}
-  }, [activeFriend, user?.id]);
+  }, [activeFriend, user?.id, onClearUnread]);
 
   const loadPrivateMessages = useCallback(async (friendId) => {
     if (!friendId) return;
-    setLoadingChat(true);
+    setLoadingChat((prev) => prev && false);
     try {
       const res = await studyApi.getConversationMessages(friendId);
       const convId = res.conversationId;
       await markLocalConversationRead(user?.id, convId);
       const localMsgs = await getLocalPrivateMessages(user?.id, convId);
       setPrivateMessages(localMsgs);
-      onClearUnread?.();
+      loadConversations();
     } catch (err) {
       setErrorMsg(err.message || 'Could not load conversation');
     } finally {
       setLoadingChat(false);
     }
-  }, [onClearUnread, user?.id]);
+  }, [user?.id]);
 
   const loadCommunity = useCallback(async () => {
     try {
@@ -303,7 +306,7 @@ export default function SocialHubView({
               <span>{t.label}</span>
               {t.badge > 0 && (
                 <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-[var(--bg-elevated)] text-[var(--accent)] font-bold">
-                  {t.badge}
+                  {t.id === 'chat' ? `+${t.badge}` : t.badge}
                 </span>
               )}
             </button>
@@ -689,13 +692,33 @@ export default function SocialHubView({
                       >
                         Message
                       </button>
-                      <button
-                        onClick={() => handleRemoveFriend(f.id)}
-                        title="Remove friend"
-                        className="p-1.5 rounded-xl text-[var(--text-muted)] hover:text-red-500"
-                      >
-                        <UserMinus className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmRemoveId === f.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => {
+                              setConfirmRemoveId(null);
+                              handleRemoveFriend(f.id);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-red-500 text-white text-[10px] font-semibold"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            onClick={() => setConfirmRemoveId(null)}
+                            className="px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-[10px] text-[var(--text-muted)]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmRemoveId(f.id)}
+                          title="Remove friend"
+                          className="p-1.5 rounded-xl text-[var(--text-muted)] hover:text-red-500"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))

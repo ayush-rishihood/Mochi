@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Flame, Clock, MapPin, UserPlus, UserCheck, Shield } from 'lucide-react';
 import { formatDurationShort } from '../utils/time';
 
@@ -8,6 +8,11 @@ export default function UserCompareModal({
   onToggleFriend,
   onClose,
 }) {
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  useEffect(() => {
+    setConfirmRemove(false);
+  }, [targetProfile?.id]);
+
   if (!targetProfile) return null;
 
   const selfStats = selfUser?.stats || {};
@@ -107,32 +112,59 @@ export default function UserCompareModal({
           </span>
 
           {targetProfile.id !== selfUser?.id && (
-            <button
-              onClick={() => onToggleFriend(targetProfile)}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
-                targetProfile.relationship === 'friends' || targetProfile.isFriend
-                  ? 'bg-[var(--bg-subtle)] border border-[var(--border-strong)] text-[var(--text-primary)]'
-                  : targetProfile.relationship === 'request_sent'
-                  ? 'bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-muted)]'
-                  : 'bg-[var(--accent)] text-[var(--accent-fg)]'
-              }`}
-            >
-              {targetProfile.relationship === 'friends' || targetProfile.isFriend ? (
-                <>
-                  <UserCheck className="w-3.5 h-3.5" /> Friends
-                </>
-              ) : targetProfile.relationship === 'request_sent' ? (
-                <>Request Sent</>
-              ) : targetProfile.relationship === 'request_received' ? (
-                <>
-                  <UserPlus className="w-3.5 h-3.5" /> Accept Request
-                </>
-              ) : (
-                <>
-                  <UserPlus className="w-3.5 h-3.5" /> Add Friend
-                </>
-              )}
-            </button>
+            (targetProfile.relationship === 'friends' || targetProfile.isFriend) && confirmRemove ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[var(--text-muted)]">Remove friend?</span>
+                <button
+                  onClick={() => {
+                    setConfirmRemove(false);
+                    onToggleFriend(targetProfile);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-red-500 text-white text-xs font-semibold"
+                >
+                  Confirm
+                </button>
+                <button
+                  onClick={() => setConfirmRemove(false)}
+                  className="px-3 py-1.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border)] text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => {
+                  if (targetProfile.relationship === 'friends' || targetProfile.isFriend) {
+                    setConfirmRemove(true);
+                  } else {
+                    onToggleFriend(targetProfile);
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition ${
+                  targetProfile.relationship === 'friends' || targetProfile.isFriend
+                    ? 'bg-[var(--bg-subtle)] border border-[var(--border-strong)] text-[var(--text-primary)]'
+                    : targetProfile.relationship === 'request_sent'
+                    ? 'bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-muted)]'
+                    : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                }`}
+              >
+                {targetProfile.relationship === 'friends' || targetProfile.isFriend ? (
+                  <>
+                    <UserCheck className="w-3.5 h-3.5" /> Friends
+                  </>
+                ) : targetProfile.relationship === 'request_sent' ? (
+                  <>Request Sent</>
+                ) : targetProfile.relationship === 'request_received' ? (
+                  <>
+                    <UserPlus className="w-3.5 h-3.5" /> Accept Request
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-3.5 h-3.5" /> Add Friend
+                  </>
+                )}
+              </button>
+            )
           )}
         </div>
       </div>
