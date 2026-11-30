@@ -79,13 +79,16 @@ export default function StudyLibraryView({
     setConfig({ selectedTopicIds: [...curr] });
   };
 
+  const [confirmReset, setConfirmReset] = useState(false);
+
   const handleQuickAddTopic = (e) => {
     e.preventDefault();
-    if (!newTopicTitle.trim()) return;
+    const clean = newTopicTitle.trim();
+    if (!clean) return;
     const targetSubjId = state.subjectId || subjects[0]?.id;
     if (!targetSubjId) return;
-    const created = onAddTopic(targetSubjId, newTopicTitle);
-    if (created) {
+    const created = onAddTopic(targetSubjId, clean);
+    if (created?.id) {
       setConfig({ selectedTopicIds: [...(state.selectedTopicIds || []), created.id] });
     }
     setNewTopicTitle('');
@@ -94,15 +97,16 @@ export default function StudyLibraryView({
   const handleSaveCustomTech = (e) => {
     e.preventDefault();
     if (!techForm.name.trim()) return;
-    const saved = {
+    const payload = {
       ...techForm,
+      name: techForm.name.trim(),
       mode: 'pomodoro',
       studyMinutes: Math.max(1, Math.min(240, Number(techForm.studyMinutes) || 25)),
       shortBreakMinutes: Math.max(1, Math.min(60, Number(techForm.shortBreakMinutes) || 5)),
       longBreakMinutes: Math.max(1, Math.min(90, Number(techForm.longBreakMinutes) || 15)),
       cyclesBeforeLongBreak: Math.max(1, Math.min(12, Number(techForm.cyclesBeforeLongBreak) || 4)),
     };
-    onSaveTechnique(saved);
+    const saved = onSaveTechnique(payload) || payload;
     setConfig({ technique: saved, mode: 'pomodoro' });
     setShowTechEditor(false);
   };
@@ -110,10 +114,15 @@ export default function StudyLibraryView({
   // Ring progress calculation
   const ringRadius = 118;
   const ringCircumference = 2 * Math.PI * ringRadius;
-  const progressRatio =
-    (!isBreak && state.mode === 'stopwatch') || targetPhaseSeconds <= 0
-      ? (elapsedStudySeconds % 3600) / 3600
-      : Math.min(1, phaseElapsedSeconds / targetPhaseSeconds);
+  const progressRatio = Math.max(
+    0,
+    Math.min(
+      1,
+      (!isBreak && state.mode === 'stopwatch') || targetPhaseSeconds <= 0
+        ? (elapsedStudySeconds % 3600) / 3600
+        : phaseElapsedSeconds / targetPhaseSeconds
+    )
+  );
   const strokeDashoffset = ringCircumference * (1 - progressRatio);
 
   const liveStatusLine = isIdle
@@ -244,13 +253,21 @@ export default function StudyLibraryView({
 
             {state.mode === 'countdown' && isIdle && (
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-[var(--text-muted)]">Target:</span>
+                <label htmlFor="countdown-target-min" className="text-[var(--text-muted)]">Target:</label>
                 <input
+                  id="countdown-target-min"
                   type="number"
                   min={5}
                   max={240}
                   value={state.countdownMinutes}
-                  onChange={(e) => setConfig({ countdownMinutes: Math.max(1, Number(e.target.value) || 45) })}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setConfig({ countdownMinutes: raw === '' ? '' : Math.min(240, Number(raw)) });
+                  }}
+                  onBlur={(e) => {
+                    const clamped = Math.max(5, Math.min(240, Number(e.target.value) || 45));
+                    setConfig({ countdownMinutes: clamped });
+                  }}
                   className="w-16 px-2.5 py-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border)] text-center font-mono-timer text-xs"
                 />
                 <span className="text-[var(--text-muted)]">min</span>
@@ -267,10 +284,11 @@ export default function StudyLibraryView({
               <div className="text-xs font-semibold text-[var(--text-primary)]">
                 New Custom Pomodoro Technique
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
                 <input
                   type="text"
                   placeholder="Name"
+                  maxLength={60}
                   value={techForm.name}
                   onChange={(e) => setTechForm({ ...techForm, name: e.target.value })}
                   className="col-span-2 sm:col-span-2 px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border)]"
@@ -294,6 +312,17 @@ export default function StudyLibraryView({
                     max={60}
                     value={techForm.shortBreakMinutes}
                     onChange={(e) => setTechForm({ ...techForm, shortBreakMinutes: e.target.value })}
+                    className="w-full px-2 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] text-[var(--text-muted)] block">Long (m)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={techForm.longBreakMinutes}
+                    onChange={(e) => setTechForm({ ...techForm, longBreakMinutes: e.target.value })}
                     className="w-full px-2 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]"
                   />
                 </div>
@@ -495,14 +524,37 @@ export default function StudyLibraryView({
                   </button>
                 )}
                 {isPaused && (
-                  <button
-                    onClick={resetTimer}
-                    className="px-4 py-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-muted)] font-semibold text-xs flex items-center gap-1.5 hover:text-[var(--text-primary)] transition"
-                    title="Discard and reset timer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset
-                  </button>
+                  confirmReset ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmReset(false);
+                          resetTimer();
+                        }}
+                        className="px-3 py-3 rounded-2xl bg-red-500 text-white font-semibold text-xs transition"
+                      >
+                        Confirm Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReset(false)}
+                        className="px-3 py-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-muted)] font-semibold text-xs transition"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(true)}
+                      className="px-4 py-3 rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-muted)] font-semibold text-xs flex items-center gap-1.5 hover:text-[var(--text-primary)] transition"
+                      title="Discard and reset timer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset
+                    </button>
+                  )
                 )}
                 <button
                   onClick={onFinishSession}
@@ -661,18 +713,23 @@ export default function StudyLibraryView({
             </div>
 
             <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-              {(presence.peers || []).map((peer) => (
-                <div
-                  key={peer.userId}
-                  className="flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-[var(--bg-subtle)]/80 border border-[var(--border)]"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="relative shrink-0">
-                      <img
-                        src={peer.avatarUrl}
-                        alt={peer.displayName}
-                        className="w-8 h-8 rounded-full border border-[var(--border)]"
-                      />
+              {(presence.peers || []).length === 0 ? (
+                <div className="text-xs text-[var(--text-muted)] py-4 text-center">
+                  No peers studying right now. Start a session to appear live!
+                </div>
+              ) : (
+                (presence.peers || []).map((peer) => (
+                  <div
+                    key={peer.userId}
+                    className="flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-[var(--bg-subtle)]/80 border border-[var(--border)]"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="relative shrink-0">
+                        <img
+                          src={peer.avatarUrl}
+                          alt={peer.displayName}
+                          className="w-8 h-8 rounded-full object-cover border border-[var(--border)]"
+                        />
                       <span
                         className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] ${
                           peer.isOnBreak ? 'bg-[var(--warning)]' : 'bg-[var(--success)]'
@@ -698,7 +755,8 @@ export default function StudyLibraryView({
                     {peer.streak}d 🔥
                   </div>
                 </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

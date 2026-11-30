@@ -251,82 +251,68 @@ export const cloudStore = {
   },
 
   async saveAcademics(userId, { subjects, topics, techniques }) {
-    if (Array.isArray(subjects)) {
-      const existing = await supabaseClient.select('subjects', `user_id=eq.${enc(userId)}&select=id`);
-      const keepIds = new Set(subjects.map((s) => s.id));
-      for (const ex of existing || []) {
-        if (!keepIds.has(ex.id)) {
-          await supabaseClient.remove('subjects', `id=eq.${enc(ex.id)}&user_id=eq.${enc(userId)}`);
-        }
-      }
-      if (subjects.length > 0) {
-        await supabaseClient.upsert(
-          'subjects',
-          subjects.map((s) => ({
-            id: s.id,
-            user_id: userId,
-            name: String(s.name || 'Subject').slice(0, 80),
-            color: s.color || '#C87D87',
-            weekly_target_minutes: Math.max(15, Math.min(4800, Number(s.weeklyTargetMinutes) || 300)),
-            archived: !!s.archived,
-          })),
-          'id'
+    const syncOwnedTable = async (table, rows, mapRow) => {
+      const existing = await supabaseClient.select(table, `user_id=eq.${enc(userId)}&select=id`);
+      const existingIds = new Set((existing || []).map((r) => r.id));
+      const keepIds = new Set(rows.map((r) => r.id).filter(Boolean));
+      const removeIds = [...existingIds].filter((id) => !keepIds.has(id));
+
+      if (removeIds.length > 0) {
+        await supabaseClient.remove(
+          table,
+          `id=in.(${removeIds.map(enc).join(',')})&user_id=eq.${enc(userId)}`
         );
       }
+
+      const mapped = rows.filter((r) => r && r.id).map(mapRow);
+      const toUpdate = mapped.filter((r) => existingIds.has(r.id));
+      const toInsert = mapped.filter((r) => !existingIds.has(r.id));
+
+      if (toUpdate.length > 0) {
+        await supabaseClient.upsert(table, toUpdate, 'id');
+      }
+      if (toInsert.length > 0) {
+        await supabaseClient.insert(table, toInsert);
+      }
+    };
+
+    if (Array.isArray(subjects)) {
+      await syncOwnedTable('subjects', subjects, (s) => ({
+        id: String(s.id).slice(0, 80),
+        user_id: userId,
+        name: String(s.name || 'Subject').slice(0, 80),
+        color: s.color || '#C87D87',
+        weekly_target_minutes: Math.max(15, Math.min(4800, Number(s.weeklyTargetMinutes) || 300)),
+        archived: !!s.archived,
+      }));
     }
 
     if (Array.isArray(topics)) {
-      const existing = await supabaseClient.select('topics', `user_id=eq.${enc(userId)}&select=id`);
-      const keepIds = new Set(topics.map((t) => t.id));
-      for (const ex of existing || []) {
-        if (!keepIds.has(ex.id)) {
-          await supabaseClient.remove('topics', `id=eq.${enc(ex.id)}&user_id=eq.${enc(userId)}`);
-        }
-      }
-      if (topics.length > 0) {
-        await supabaseClient.upsert(
-          'topics',
-          topics.map((t) => ({
-            id: t.id,
-            user_id: userId,
-            subject_id: t.subjectId,
-            title: String(t.title || 'Topic').slice(0, 200),
-            status: ['pending', 'in_progress', 'completed'].includes(t.status) ? t.status : 'pending',
-            carried_forward_count: Math.max(0, Number(t.carriedForwardCount) || 0),
-            planned_date: t.plannedDate || null,
-            completed_at: t.completedAt || null,
-          })),
-          'id'
-        );
-      }
+      await syncOwnedTable('topics', topics, (t) => ({
+        id: String(t.id).slice(0, 80),
+        user_id: userId,
+        subject_id: t.subjectId,
+        title: String(t.title || 'Topic').slice(0, 200),
+        status: ['pending', 'in_progress', 'completed'].includes(t.status) ? t.status : 'pending',
+        carried_forward_count: Math.max(0, Number(t.carriedForwardCount) || 0),
+        planned_date: t.plannedDate || null,
+        completed_at: t.completedAt || null,
+      }));
     }
 
     if (Array.isArray(techniques)) {
-      const existing = await supabaseClient.select('study_techniques', `user_id=eq.${enc(userId)}&select=id`);
-      const keepIds = new Set(techniques.map((t) => t.id));
-      for (const ex of existing || []) {
-        if (!keepIds.has(ex.id)) {
-          await supabaseClient.remove('study_techniques', `id=eq.${enc(ex.id)}&user_id=eq.${enc(userId)}`);
-        }
-      }
-      if (techniques.length > 0) {
-        await supabaseClient.upsert(
-          'study_techniques',
-          techniques.map((t) => ({
-            id: t.id,
-            user_id: userId,
-            name: String(t.name || 'Pomodoro').slice(0, 80),
-            mode: ['stopwatch', 'countdown', 'pomodoro'].includes(t.mode) ? t.mode : 'pomodoro',
-            study_minutes: Math.max(1, Math.min(240, Number(t.studyMinutes) || 25)),
-            short_break_minutes: Math.max(1, Math.min(60, Number(t.shortBreakMinutes) || 5)),
-            long_break_minutes: Math.max(1, Math.min(90, Number(t.longBreakMinutes) || 15)),
-            cycles_before_long_break: Math.max(1, Math.min(12, Number(t.cyclesBeforeLongBreak) || 4)),
-            auto_transition: t.autoTransition !== false,
-            is_preset: !!t.isPreset,
-          })),
-          'id'
-        );
-      }
+      await syncOwnedTable('study_techniques', techniques, (t) => ({
+        id: String(t.id).slice(0, 80),
+        user_id: userId,
+        name: String(t.name || 'Pomodoro').slice(0, 80),
+        mode: ['stopwatch', 'countdown', 'pomodoro'].includes(t.mode) ? t.mode : 'pomodoro',
+        study_minutes: Math.max(1, Math.min(240, Number(t.studyMinutes) || 25)),
+        short_break_minutes: Math.max(1, Math.min(60, Number(t.shortBreakMinutes) || 5)),
+        long_break_minutes: Math.max(1, Math.min(90, Number(t.longBreakMinutes) || 15)),
+        cycles_before_long_break: Math.max(1, Math.min(12, Number(t.cyclesBeforeLongBreak) || 4)),
+        auto_transition: t.autoTransition !== false,
+        is_preset: !!t.isPreset,
+      }));
     }
   },
 

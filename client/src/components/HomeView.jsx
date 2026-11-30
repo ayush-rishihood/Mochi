@@ -14,11 +14,11 @@ import { formatDurationShort, toLocalDateKey, getMondayOfWeek } from '../utils/t
 
 export default function HomeView({
   user,
-  sessions,
-  subjects,
-  topics,
-  streak,
-  presence,
+  sessions = [],
+  subjects = [],
+  topics = [],
+  streak = 0,
+  presence = {},
   onGoToStudy,
   onGoToProgress,
   onToggleTopic,
@@ -55,12 +55,12 @@ export default function HomeView({
             {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-[var(--text-primary)]">
-            Welcome back, {user?.displayName?.split(' ')[0]}
+            Welcome back, {(user?.displayName || user?.username || 'Student').split(' ')[0]}
           </h1>
           <p className="text-sm text-[var(--text-secondary)] max-w-xl">
-            {presence.friendsStudying?.length > 0
-              ? `${presence.friendsStudying.length} of your friends are studying right now. Take your seat in The Library.`
-              : `${presence.totalStudying || 0} students are focused in The Library right now.`}
+            {(presence.friendsStudying?.length || 0) > 0
+              ? `${presence.friendsStudying.length} of your ${presence.friendsStudying.length === 1 ? 'friend is' : 'friends are'} studying right now. Take your seat in The Library.`
+              : `${presence.totalStudying || 0} ${(presence.totalStudying || 0) === 1 ? 'student is' : 'students are'} focused in The Library right now.`}
           </p>
         </div>
 

@@ -130,8 +130,7 @@ export default function SocialHubView({
   useEffect(() => {
     loadFriends();
     loadConversations();
-    loadCommunity();
-  }, [loadFriends, loadConversations, loadCommunity]);
+  }, [loadFriends, loadConversations]);
 
   useEffect(() => {
     if (activeFriend?.id) {
@@ -315,8 +314,19 @@ export default function SocialHubView({
       </div>
 
       {errorMsg && (
-        <div className="px-4 py-2.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 font-medium">
-          {errorMsg}
+        <div
+          role="alert"
+          className="px-4 py-2.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 font-medium flex items-center justify-between gap-2"
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg('')}
+            aria-label="Dismiss error"
+            className="text-red-500/80 hover:text-red-500 font-bold px-1"
+          >
+            ✕
+          </button>
         </div>
       )}
 
@@ -483,8 +493,8 @@ export default function SocialHubView({
                   onSubmit={handleSendPrivate}
                   className="p-3.5 border-t border-[var(--border)] space-y-2 bg-[var(--bg-elevated)]"
                 >
-                  <div className="flex items-center gap-1.5 px-1">
-                    <Smile className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <div className="flex items-center gap-1.5 px-1 overflow-x-auto">
+                    <Smile className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     {QUICK_EMOJIS.map((em) => (
                       <button
                         key={em}

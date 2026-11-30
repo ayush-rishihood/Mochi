@@ -330,7 +330,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           role: m.role,
           joinedAt: m.joinedAt,
           isStudyingNow: !!(presence?.isStudying && u.privacy?.showLiveStatus !== false),
-          liveLocation: presence?.isStudying ? presence.location : null,
+          liveLocation: presence?.isStudying && u.privacy?.showLiveStatus !== false ? presence.location : null,
         };
       })
       .filter(Boolean)
@@ -565,7 +565,13 @@ router.post('/:id/invites', requireAuth, async (req, res, next) => {
       return res.status(403).json({ error: 'Only owners or admins can generate invite codes' });
     }
 
-    const maxUses = req.body?.maxUses ? Math.max(1, Math.min(1000, Number(req.body.maxUses))) : null;
+    const rawMaxUses = req.body?.maxUses;
+    const parsedMaxUses = rawMaxUses !== undefined && rawMaxUses !== null && rawMaxUses !== ''
+      ? Number(rawMaxUses)
+      : NaN;
+    const maxUses = Number.isFinite(parsedMaxUses)
+      ? Math.max(1, Math.min(1000, Math.round(parsedMaxUses)))
+      : null;
     const invite = {
       id: `cinv_${crypto.randomUUID().slice(0, 10)}`,
       communityId: comm.id,
@@ -776,11 +782,14 @@ router.post('/:id/messages', requireAuth, async (req, res, next) => {
         avatarId: author.avatarId || 'avatar-01',
         avatarUrl: resolveAvatarUrl(author),
         isStudyingNow: !!(presence?.isStudying && author.privacy?.showLiveStatus !== false),
-        liveLocation: presence?.isStudying ? presence.location : null,
+        liveLocation: presence?.isStudying && author.privacy?.showLiveStatus !== false ? presence.location : null,
       },
     };
 
-    await broadcastCommunity('community_message', enriched);
+    const memberIds = (state.memberships || [])
+      .filter((m) => m.communityId === comm.id)
+      .map((m) => m.userId);
+    await broadcastCommunity('community_message', enriched, memberIds, comm.visibility === 'public');
     res.status(201).json({ message: enriched, storageMode: 'local-indexeddb' });
   } catch (err) {
     next(err);
@@ -800,7 +809,15 @@ router.delete('/:id/messages/:messageId', requireAuth, async (req, res, next) =>
       return res.status(403).json({ error: 'Not authorized to delete this message' });
     }
 
-    await broadcastCommunity('community_message_deleted', { communityId: comm.id, messageId: req.params.messageId });
+    const memberIds = (state.memberships || [])
+      .filter((m) => m.communityId === comm.id)
+      .map((m) => m.userId);
+    await broadcastCommunity(
+      'community_message_deleted',
+      { communityId: comm.id, messageId: req.params.messageId },
+      memberIds,
+      comm.visibility === 'public'
+    );
     res.json({ deleted: true, messageId: req.params.messageId });
   } catch (err) {
     next(err);
@@ -812,15 +829,21 @@ router.patch('/:id/reports/:reportId', requireAuth, async (req, res, next) => {
   try {
     const state = await loadCommunitiesState();
     const selfId = req.user.userId;
+    const comm = (state.communities || []).find((c) => c.id === req.params.id);
     const myMem = getMembership(state.memberships, req.params.id, selfId);
     if (!myMem || !isModOrAbove(myMem.role)) {
       return res.status(403).json({ error: 'Only moderators, admins, or owners can resolve reports' });
     }
 
-    const { status = 'resolved', deleteMessage = false, resolutionNote = '' } = req.body || {};
+    const { status = 'resolved', deleteMessage = false, resolutionNote = '', messageId = null } = req.body || {};
     if (!['reviewed', 'resolved'].includes(status)) {
       return res.status(400).json({ error: 'Invalid status' });
     }
+
+    const memberIds = (state.memberships || [])
+      .filter((m) => m.communityId === req.params.id)
+      .map((m) => m.userId);
+    const isPublic = comm?.visibility === 'public';
 
     const resolvedAt = new Date().toISOString();
     if (cloudStore.isEnabled()) {
@@ -830,6 +853,14 @@ router.patch('/:id/reports/:reportId', requireAuth, async (req, res, next) => {
         resolvedAt,
         resolutionNote: String(resolutionNote || '').slice(0, 300),
       });
+      if (deleteMessage && messageId) {
+        await broadcastCommunity(
+          'community_message_deleted',
+          { communityId: req.params.id, messageId },
+          memberIds,
+          isPublic
+        );
+      }
       return res.json({ report: { id: req.params.reportId, status, resolvedBy: selfId, resolvedAt } });
     }
 
@@ -845,7 +876,12 @@ router.patch('/:id/reports/:reportId', requireAuth, async (req, res, next) => {
     report.resolutionNote = String(resolutionNote || '').slice(0, 300);
 
     if (deleteMessage && report.messageId) {
-      broadcastCommunity('community_message_deleted', { communityId: req.params.id, messageId: report.messageId });
+      await broadcastCommunity(
+        'community_message_deleted',
+        { communityId: req.params.id, messageId: report.messageId },
+        memberIds,
+        isPublic
+      );
     }
 
     studyDb.write(db);

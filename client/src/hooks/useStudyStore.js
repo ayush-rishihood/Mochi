@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { studyApi, enqueueSyncItem, flushSyncQueue, getSyncQueue } from '../services/studyApi';
 
 const DEFAULT_TECHNIQUES = [
@@ -10,7 +10,10 @@ const DEFAULT_TECHNIQUES = [
 function readCache(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+    return parsed ?? fallback;
   } catch {
     return fallback;
   }
@@ -34,13 +37,28 @@ export function useStudyStore(userId) {
   const [syncQueueCount, setSyncQueueCount] = useState(() => getSyncQueue().length);
   const [syncing, setSyncing] = useState(false);
 
+  const subjectsRef = useRef(subjects);
+  const topicsRef = useRef(topics);
+  const techniquesRef = useRef(techniques);
+  subjectsRef.current = subjects;
+  topicsRef.current = topics;
+  techniquesRef.current = techniques;
+
   // Reload cache when user changes
   useEffect(() => {
-    setSessions(readCache(`${prefix}_sessions`, []));
-    setSubjects(readCache(`${prefix}_subjects`, []));
-    setTopics(readCache(`${prefix}_topics`, []));
-    setTechniques(readCache(`${prefix}_techniques`, DEFAULT_TECHNIQUES));
-    setReminders(readCache(`${prefix}_reminders`, []));
+    const nextSessions = readCache(`${prefix}_sessions`, []);
+    const nextSubjects = readCache(`${prefix}_subjects`, []);
+    const nextTopics = readCache(`${prefix}_topics`, []);
+    const nextTechniques = readCache(`${prefix}_techniques`, DEFAULT_TECHNIQUES);
+    const nextReminders = readCache(`${prefix}_reminders`, []);
+    subjectsRef.current = nextSubjects;
+    topicsRef.current = nextTopics;
+    techniquesRef.current = nextTechniques;
+    setSessions(nextSessions);
+    setSubjects(nextSubjects);
+    setTopics(nextTopics);
+    setTechniques(nextTechniques);
+    setReminders(nextReminders);
   }, [prefix]);
 
   // Persist locally
@@ -71,9 +89,18 @@ export function useStudyStore(userId) {
         });
       }
       if (res.remaining === 0) {
-        if (Array.isArray(acadRes.subjects) && acadRes.subjects.length > 0) setSubjects(acadRes.subjects);
-        if (Array.isArray(acadRes.topics)) setTopics(acadRes.topics);
-        if (Array.isArray(acadRes.techniques) && acadRes.techniques.length > 0) setTechniques(acadRes.techniques);
+        if (Array.isArray(acadRes.subjects)) {
+          subjectsRef.current = acadRes.subjects;
+          setSubjects(acadRes.subjects);
+        }
+        if (Array.isArray(acadRes.topics)) {
+          topicsRef.current = acadRes.topics;
+          setTopics(acadRes.topics);
+        }
+        if (Array.isArray(acadRes.techniques) && acadRes.techniques.length > 0) {
+          techniquesRef.current = acadRes.techniques;
+          setTechniques(acadRes.techniques);
+        }
       }
     } catch {
       // Offline or server unavailable; local cache remains intact
@@ -200,85 +227,86 @@ export function useStudyStore(userId) {
 
   const addSubject = useCallback(
     (name, color = '#C87D87', weeklyTargetMinutes = 300) => {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) return null;
       const subj = {
         id: `subj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: name.trim(),
+        name: cleanName,
         color,
-        weeklyTargetMinutes,
+        weeklyTargetMinutes: Math.max(15, Math.min(4800, Number(weeklyTargetMinutes) || 300)),
       };
-      setSubjects((prev) => {
-        const next = [...prev, subj];
-        persistAcademics(next, topics, techniques);
-        return next;
-      });
+      const next = [...subjectsRef.current, subj];
+      subjectsRef.current = next;
+      setSubjects(next);
+      persistAcademics(next, topicsRef.current, techniquesRef.current);
       return subj;
     },
-    [topics, techniques, persistAcademics]
+    [persistAcademics]
   );
 
   const addTopic = useCallback(
     (subjectId, title, plannedDate = null) => {
+      const cleanTitle = String(title || '').trim();
+      if (!cleanTitle) return null;
       const topic = {
         id: `top_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         subjectId,
-        title: title.trim(),
+        title: cleanTitle,
         status: 'pending',
         carriedForwardCount: 0,
         plannedDate,
         completedAt: null,
       };
-      setTopics((prev) => {
-        const next = [...prev, topic];
-        persistAcademics(subjects, next, techniques);
-        return next;
-      });
+      const next = [...topicsRef.current, topic];
+      topicsRef.current = next;
+      setTopics(next);
+      persistAcademics(subjectsRef.current, next, techniquesRef.current);
       return topic;
     },
-    [subjects, techniques, persistAcademics]
+    [persistAcademics]
   );
 
   const updateTopicStatus = useCallback(
     (topicId, status, carryForward = false) => {
-      setTopics((prev) => {
-        const next = prev.map((t) => {
-          if (t.id !== topicId) return t;
-          return {
-            ...t,
-            status,
-            carriedForwardCount: carryForward ? (t.carriedForwardCount || 0) + 1 : t.carriedForwardCount,
-            completedAt: status === 'completed' ? new Date().toISOString() : null,
-          };
-        });
-        persistAcademics(subjects, next, techniques);
-        return next;
+      const next = topicsRef.current.map((t) => {
+        if (t.id !== topicId) return t;
+        return {
+          ...t,
+          status,
+          carriedForwardCount: carryForward ? (t.carriedForwardCount || 0) + 1 : t.carriedForwardCount,
+          completedAt: status === 'completed' ? new Date().toISOString() : null,
+        };
       });
+      topicsRef.current = next;
+      setTopics(next);
+      persistAcademics(subjectsRef.current, next, techniquesRef.current);
     },
-    [subjects, techniques, persistAcademics]
+    [persistAcademics]
   );
 
   const saveTechnique = useCallback(
     (tech) => {
-      setTechniques((prev) => {
-        const exists = prev.some((t) => t.id === tech.id);
-        const next = exists
-          ? prev.map((t) => (t.id === tech.id ? tech : t))
-          : [...prev, { ...tech, id: `tech_${Date.now()}` }];
-        persistAcademics(subjects, topics, next);
-        return next;
-      });
+      const exists = tech.id && techniquesRef.current.some((t) => t.id === tech.id);
+      const savedTech = exists ? tech : { ...tech, id: `tech_${Date.now()}` };
+      const next = exists
+        ? techniquesRef.current.map((t) => (t.id === tech.id ? savedTech : t))
+        : [...techniquesRef.current, savedTech];
+      techniquesRef.current = next;
+      setTechniques(next);
+      persistAcademics(subjectsRef.current, topicsRef.current, next);
+      return savedTech;
     },
-    [subjects, topics, persistAcademics]
+    [persistAcademics]
   );
 
   const deleteTechnique = useCallback(
     (techId) => {
-      setTechniques((prev) => {
-        const next = prev.filter((t) => t.id !== techId);
-        persistAcademics(subjects, topics, next);
-        return next;
-      });
+      const next = techniquesRef.current.filter((t) => t.id !== techId);
+      techniquesRef.current = next;
+      setTechniques(next);
+      persistAcademics(subjectsRef.current, topicsRef.current, next);
     },
-    [subjects, topics, persistAcademics]
+    [persistAcademics]
   );
 
   return {

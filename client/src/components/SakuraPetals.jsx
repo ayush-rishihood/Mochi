@@ -7,15 +7,27 @@ export default function SakuraPetals({ theme = 'sakura', intense = false }) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    let animId;
-    let width = (canvas.width = window.innerWidth);
-    let height = (canvas.height = window.innerHeight);
+    if (!ctx) return;
 
-    const handleResize = () => {
-      width = canvas.width = window.innerWidth;
-      height = canvas.height = window.innerHeight;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (prefersReducedMotion) return;
+
+    let animId = null;
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+
+    const syncSize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    window.addEventListener('resize', handleResize);
+    syncSize();
+    window.addEventListener('resize', syncSize);
 
     const count = intense ? 24 : 14;
     const particles = Array.from({ length: count }, () => ({
@@ -36,7 +48,6 @@ export default function SakuraPetals({ theme = 'sakura', intense = false }) {
       ctx.rotate(p.angle);
       ctx.globalAlpha = p.opacity;
 
-      // Delicate 5-point-inspired cherry blossom petal curve
       ctx.beginPath();
       ctx.moveTo(0, -p.size);
       ctx.bezierCurveTo(p.size * 0.85, -p.size * 0.5, p.size * 0.75, p.size * 0.65, 0, p.size);
@@ -47,16 +58,19 @@ export default function SakuraPetals({ theme = 'sakura', intense = false }) {
     };
 
     const drawEmber = (p) => {
-      ctx.save();
       ctx.globalAlpha = p.opacity;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
       ctx.fillStyle = '#E11D48';
       ctx.fill();
-      ctx.restore();
+      ctx.globalAlpha = 1;
     };
 
     const render = () => {
+      if (document.hidden) {
+        animId = null;
+        return;
+      }
       ctx.clearRect(0, 0, width, height);
       for (const p of particles) {
         p.swayPhase += 0.015;
@@ -64,13 +78,14 @@ export default function SakuraPetals({ theme = 'sakura', intense = false }) {
         p.y += p.speedY;
         p.angle += p.spin;
 
+        if (p.x > width + 20) p.x = -20;
+        if (p.x < -20) p.x = width + 20;
+
         if (theme === 'sakura') {
           if (p.y > height + 20) {
             p.y = -20;
             p.x = Math.random() * width;
           }
-          if (p.x > width + 20) p.x = -20;
-          if (p.x < -20) p.x = width + 20;
           drawPetal(p);
         } else {
           if (p.y < -20) {
@@ -83,10 +98,18 @@ export default function SakuraPetals({ theme = 'sakura', intense = false }) {
       animId = requestAnimationFrame(render);
     };
 
+    const onVisibility = () => {
+      if (!document.hidden && animId === null) {
+        animId = requestAnimationFrame(render);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     animId = requestAnimationFrame(render);
+
     return () => {
-      cancelAnimationFrame(animId);
-      window.removeEventListener('resize', handleResize);
+      if (animId !== null) cancelAnimationFrame(animId);
+      window.removeEventListener('resize', syncSize);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [theme, intense]);
 

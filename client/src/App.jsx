@@ -34,7 +34,20 @@ export default function App() {
   const auth = useStudyAuth();
   const store = useStudyStore(auth.user?.id);
 
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTabState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('mochi_active_tab');
+      return ['home', 'study', 'progress', 'leaderboard', 'social', 'profile'].includes(saved) ? saved : 'home';
+    } catch {
+      return 'home';
+    }
+  });
+  const setActiveTab = useCallback((tab) => {
+    setActiveTabState(tab);
+    try {
+      sessionStorage.setItem('mochi_active_tab', tab);
+    } catch {}
+  }, []);
   const [presence, setPresence] = useState({ totalStudying: 0, friendsStudying: [], peers: [] });
   const [reportSession, setReportSession] = useState(null);
 
@@ -121,7 +134,11 @@ export default function App() {
   useEffect(() => {
     if (!auth.user) return;
     refreshPresence();
-    const pollId = setInterval(refreshPresence, 20000);
+    const pollId = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        refreshPresence();
+      }
+    }, 20000);
 
     let es = null;
     let chatEs = null;
@@ -160,6 +177,14 @@ export default function App() {
       })
       .catch(() => {});
 
+    const safeParse = (raw) => {
+      try {
+        return JSON.parse(raw || '{}');
+      } catch {
+        return {};
+      }
+    };
+
     if (typeof EventSource !== 'undefined') {
       try {
         es = new EventSource('/api/social/presence/stream');
@@ -167,7 +192,7 @@ export default function App() {
           refreshPresence();
         });
         es.addEventListener('social', (e) => {
-          setRealtimeEvent({ type: 'social', payload: JSON.parse(e.data || '{}') });
+          setRealtimeEvent({ type: 'social', payload: safeParse(e.data) });
           refreshPresence();
         });
       } catch {}
@@ -177,13 +202,13 @@ export default function App() {
         try {
           chatEs = new EventSource(`/api/chat/stream?token=${encodeURIComponent(token)}`);
           chatEs.addEventListener('private_message', (e) => {
-            handleIncomingChatEvent('private_message', JSON.parse(e.data || '{}'));
+            handleIncomingChatEvent('private_message', safeParse(e.data));
           });
           chatEs.addEventListener('community_message', (e) => {
-            handleIncomingChatEvent('community_message', JSON.parse(e.data || '{}'));
+            handleIncomingChatEvent('community_message', safeParse(e.data));
           });
           chatEs.addEventListener('community_message_deleted', (e) => {
-            handleIncomingChatEvent('community_message_deleted', JSON.parse(e.data || '{}'));
+            handleIncomingChatEvent('community_message_deleted', safeParse(e.data));
           });
         } catch {}
       }
@@ -205,17 +230,17 @@ export default function App() {
     } catch {}
   }, [trackStates]);
 
-  const handleToggleTrack = useCallback((id) => {
-    setTrackStates((prev) => {
-      const curr = prev[id] || { active: false, volume: 0.7 };
+  const handleToggleTrack = useCallback(
+    (id) => {
+      const curr = trackStates[id] || { active: false, volume: 0.7 };
       const nextActive = !curr.active;
       soundEngine.setTrack(id, nextActive, curr.volume);
-      const next = { ...prev, [id]: { ...curr, active: nextActive } };
-      const anyActive = Object.values(next).some((t) => t.active);
-      setSoundPlaying(anyActive);
-      return next;
-    });
-  }, []);
+      const next = { ...trackStates, [id]: { ...curr, active: nextActive } };
+      setTrackStates(next);
+      setSoundPlaying(Object.values(next).some((t) => t.active));
+    },
+    [trackStates]
+  );
 
   const handleTrackVolume = useCallback((id, volume) => {
     soundEngine.setTrackVolume(id, volume);
@@ -235,6 +260,8 @@ export default function App() {
       soundEngine.pauseAll();
       setSoundPlaying(false);
     } else {
+      const anyActive = Object.values(trackStates).some((t) => t.active);
+      if (!anyActive) return;
       soundEngine.resumeAll(trackStates);
       setSoundPlaying(true);
     }
@@ -243,9 +270,11 @@ export default function App() {
   const handleFinishSession = useCallback(async () => {
     const payload = timer.finishSession();
     if (!payload) return;
-    const saved = await store.submitSession(payload);
-    setReportSession(saved);
-    auth.refreshMe();
+    try {
+      const saved = await store.submitSession(payload);
+      setReportSession(saved);
+      auth.refreshMe();
+    } catch {}
   }, [timer, store, auth]);
 
   const handleSaveReport = useCallback(
@@ -262,35 +291,37 @@ export default function App() {
       tasksCompleted,
       extraRemaining,
     }) => {
-      const sessionId = session.id;
-      if (sessionId) {
-        await store.updateSessionBreaks(sessionId, breaks);
-        await store.updateSessionNotes(sessionId, {
-          subjectId,
-          subjectName,
-          topicsCovered,
-          topicsRemaining,
-          tasksCompleted,
-          notes,
-        });
-      }
-
-      // Update topic statuses & carry unfinished topics forward
-      for (const id of coveredTopicIds) {
-        store.updateTopicStatus(id, 'completed', false);
-      }
-      for (const id of carryForwardTopicIds) {
-        store.updateTopicStatus(id, 'in_progress', true);
-      }
-      if (Array.isArray(extraRemaining) && subjectId) {
-        for (const title of extraRemaining) {
-          const created = store.addTopic(subjectId, title);
-          if (created) store.updateTopicStatus(created.id, 'in_progress', true);
+      try {
+        const sessionId = session.id;
+        if (sessionId) {
+          await store.updateSessionBreaks(sessionId, breaks);
+          await store.updateSessionNotes(sessionId, {
+            subjectId,
+            subjectName,
+            topicsCovered,
+            topicsRemaining,
+            tasksCompleted,
+            notes,
+          });
         }
-      }
 
-      setReportSession(null);
-      auth.refreshMe();
+        // Update topic statuses & carry unfinished topics forward
+        for (const id of coveredTopicIds) {
+          store.updateTopicStatus(id, 'completed', false);
+        }
+        for (const id of carryForwardTopicIds) {
+          store.updateTopicStatus(id, 'in_progress', true);
+        }
+        if (Array.isArray(extraRemaining) && subjectId) {
+          for (const title of extraRemaining) {
+            const created = store.addTopic(subjectId, title);
+            if (created) store.updateTopicStatus(created.id, 'in_progress', true);
+          }
+        }
+      } finally {
+        setReportSession(null);
+        auth.refreshMe();
+      }
     },
     [store, auth]
   );

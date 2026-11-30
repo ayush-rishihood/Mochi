@@ -19,19 +19,29 @@ export function setAuthToken(token) {
 async function request(path, options = {}) {
   const token = getAuthToken();
   const headers = {
-    'Content-Type': 'application/json',
+    ...(options.body != null ? { 'Content-Type': 'application/json' } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
-  const res = await fetch(path, { ...options, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    throw err;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(path, {
+      ...options,
+      headers,
+      signal: options.signal || controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }
 
 export function getSyncQueue() {
@@ -67,36 +77,49 @@ export function enqueueSyncItem(item) {
   return queue.length;
 }
 
+let flushingPromise = null;
+
 export async function flushSyncQueue() {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { flushed: 0, remaining: getSyncQueue().length };
-  }
-  const token = getAuthToken();
-  if (!token) return { flushed: 0, remaining: getSyncQueue().length };
+  if (flushingPromise) return flushingPromise;
+  flushingPromise = (async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { flushed: 0, remaining: getSyncQueue().length };
+    }
+    const token = getAuthToken();
+    if (!token) return { flushed: 0, remaining: getSyncQueue().length };
 
-  const queue = getSyncQueue();
-  if (queue.length === 0) return { flushed: 0, remaining: 0 };
+    const queue = getSyncQueue();
+    if (queue.length === 0) return { flushed: 0, remaining: 0 };
 
-  const remaining = [];
-  let flushed = 0;
+    const remaining = [];
+    let flushed = 0;
 
-  for (const item of queue) {
-    try {
-      await request(item.path, {
-        method: item.method || 'POST',
-        body: JSON.stringify(item.body),
-      });
-      flushed++;
-    } catch (err) {
-      // Keep network/5xx errors in queue (up to 10 retries); drop 4xx validation errors
-      if ((!err.status || err.status >= 500) && (item.retries || 0) < 10) {
-        remaining.push({ ...item, retries: (item.retries || 0) + 1, lastAttemptAt: new Date().toISOString() });
+    for (const item of queue) {
+      try {
+        await request(item.path, {
+          method: item.method || 'POST',
+          body: JSON.stringify(item.body),
+        });
+        flushed++;
+      } catch (err) {
+        const isTransient =
+          !err.status ||
+          err.status >= 500 ||
+          err.status === 401 ||
+          err.status === 408 ||
+          err.status === 429;
+        if (isTransient && (item.retries || 0) < 10) {
+          remaining.push({ ...item, retries: (item.retries || 0) + 1, lastAttemptAt: new Date().toISOString() });
+        }
       }
     }
-  }
 
-  saveSyncQueue(remaining);
-  return { flushed, remaining: remaining.length };
+    saveSyncQueue(remaining);
+    return { flushed, remaining: remaining.length };
+  })().finally(() => {
+    flushingPromise = null;
+  });
+  return flushingPromise;
 }
 
 export const studyApi = {

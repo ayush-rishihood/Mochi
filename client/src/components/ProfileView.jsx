@@ -78,7 +78,7 @@ export default function ProfileView({
     setDailyGoalMinutes(user?.dailyGoalMinutes || 180);
     setWeeklyGoalMinutes(user?.weeklyGoalMinutes || 1260);
     setDefaultTimerMode(user?.defaultTimerMode || 'pomodoro');
-  }, [user]);
+  }, [user?.id]);
 
   const [newTech, setNewTech] = useState({
     name: '',
@@ -405,7 +405,7 @@ export default function ProfileView({
                 </label>
                 <div className="grid grid-cols-5 gap-2">
                   {JAPANESE_AVATARS.map((av) => {
-                    const selected = user.avatarId === av.id || user.avatarUrl === av.url;
+                    const selected = user?.avatarId === av.id || user?.avatarUrl === av.url;
                     return (
                       <button
                         key={av.id}

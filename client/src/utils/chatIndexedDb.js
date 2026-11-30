@@ -8,28 +8,50 @@ const DB_VERSION = 1;
 const PRIVATE_STORE = 'private_messages';
 const COMMUNITY_STORE = 'community_messages';
 
+let cachedDbPromise = null;
+
 function openChatDb() {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') {
       return resolve(null);
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(PRIVATE_STORE)) {
-        const ps = db.createObjectStore(PRIVATE_STORE, { keyPath: 'storageKey' });
-        ps.createIndex('by_owner_conv', ['ownerUserId', 'conversationId'], { unique: false });
-        ps.createIndex('by_owner', 'ownerUserId', { unique: false });
-      }
-      if (!db.objectStoreNames.contains(COMMUNITY_STORE)) {
-        const cs = db.createObjectStore(COMMUNITY_STORE, { keyPath: 'storageKey' });
-        cs.createIndex('by_owner_comm', ['ownerUserId', 'communityId'], { unique: false });
-        cs.createIndex('by_owner', 'ownerUserId', { unique: false });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(PRIVATE_STORE)) {
+          const ps = db.createObjectStore(PRIVATE_STORE, { keyPath: 'storageKey' });
+          ps.createIndex('by_owner_conv', ['ownerUserId', 'conversationId'], { unique: false });
+          ps.createIndex('by_owner', 'ownerUserId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(COMMUNITY_STORE)) {
+          const cs = db.createObjectStore(COMMUNITY_STORE, { keyPath: 'storageKey' });
+          cs.createIndex('by_owner_comm', ['ownerUserId', 'communityId'], { unique: false });
+          cs.createIndex('by_owner', 'ownerUserId', { unique: false });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedDbPromise = null;
+        };
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      cachedDbPromise = null;
+      resolve(null);
+    }
   });
+  return cachedDbPromise;
 }
 
 export async function saveLocalPrivateMessage(ownerUserId, msg) {

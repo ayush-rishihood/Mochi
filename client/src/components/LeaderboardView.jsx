@@ -8,18 +8,17 @@ export default function LeaderboardView({ user }) {
   const [period, setPeriod] = useState('weekly'); // 'daily' | 'weekly' | 'monthly'
   const [scope, setScope] = useState('community'); // 'community' | 'friends'
   const [data, setData] = useState({ entries: [], nextResetAt: null });
-  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
 
   const loadLeaderboard = useCallback(async () => {
-    setLoading(true);
     try {
       const res = await studyApi.getLeaderboard(period, scope);
       setData(res);
     } catch {
       // keep previous if offline
     } finally {
-      setLoading(false);
+      setHasLoaded(true);
     }
   }, [period, scope]);
 
@@ -125,14 +124,12 @@ export default function LeaderboardView({ user }) {
 
       {/* Leaderboard List */}
       <div className="surface-card rounded-3xl overflow-hidden">
-        {loading && data.entries.length === 0 ? (
-          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
-            Loading verified standings...
-          </div>
-        ) : data.entries.length === 0 ? (
-          <div className="p-10 text-center text-xs text-[var(--text-muted)]">
-            No students found in this view yet. Add friends from Community to compare!
-          </div>
+        {data.entries.length === 0 ? (
+          hasLoaded ? (
+            <div className="p-10 text-center text-xs text-[var(--text-muted)]">
+              No students found in this view yet. Add friends from Community to compare!
+            </div>
+          ) : null
         ) : (
           <div className="divide-y divide-[var(--border)]">
             {data.entries.map((entry) => {
@@ -157,7 +154,7 @@ export default function LeaderboardView({ user }) {
                       >
                         #{entry.rank}
                       </span>
-                      {entry.rankChange !== null && entry.rankChange !== 0 ? (
+                      {typeof entry.rankChange === 'number' && entry.rankChange !== 0 ? (
                         <span
                           className={`text-[10px] font-semibold flex items-center ${
                             entry.rankChange > 0 ? 'text-[var(--success)]' : 'text-red-500'
@@ -181,7 +178,7 @@ export default function LeaderboardView({ user }) {
                       <img
                         src={entry.avatarUrl}
                         alt={entry.displayName}
-                        className="w-10 h-10 rounded-full border border-[var(--border)] bg-[var(--bg-subtle)]"
+                        className="w-10 h-10 rounded-full object-cover border border-[var(--border)] bg-[var(--bg-subtle)]"
                       />
                       {entry.isStudyingNow && (
                         <span
@@ -197,12 +194,12 @@ export default function LeaderboardView({ user }) {
                           {entry.displayName}
                         </span>
                         {entry.isSelf && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] font-semibold">
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] font-semibold shrink-0">
                             You
                           </span>
                         )}
                         {entry.isFriend && !entry.isSelf && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-secondary)]">
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--text-secondary)] shrink-0">
                             Friend
                           </span>
                         )}

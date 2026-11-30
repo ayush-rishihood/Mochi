@@ -1,5 +1,6 @@
 export function formatClock(totalSeconds) {
-  const s = Math.max(0, Math.floor(totalSeconds || 0));
+  const n = Number(totalSeconds);
+  const s = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
   const hrs = Math.floor(s / 3600);
   const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
@@ -10,7 +11,8 @@ export function formatClock(totalSeconds) {
 }
 
 export function formatDurationShort(totalSeconds) {
-  const s = Math.max(0, Math.round(totalSeconds || 0));
+  const n = Number(totalSeconds);
+  const s = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
   const hrs = Math.floor(s / 3600);
   const mins = Math.floor((s % 3600) / 60);
   if (hrs === 0) return `${mins}m`;
@@ -19,11 +21,14 @@ export function formatDurationShort(totalSeconds) {
 }
 
 export function formatHoursDecimal(totalSeconds) {
-  return ((totalSeconds || 0) / 3600).toFixed(1);
+  const n = Number(totalSeconds);
+  const safe = Number.isFinite(n) ? Math.max(0, n) : 0;
+  return (safe / 3600).toFixed(1);
 }
 
 export function toLocalDateKey(dateInput = new Date()) {
   const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -32,6 +37,7 @@ export function toLocalDateKey(dateInput = new Date()) {
 
 export function getMondayOfWeek(dateInput = new Date()) {
   const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return getMondayOfWeek(new Date());
   const day = d.getDay();
   const diff = day === 0 ? -6 : 1 - day;
   d.setDate(d.getDate() + diff);
@@ -44,10 +50,12 @@ export function computeLocalStreak(sessions = []) {
   for (const s of sessions) {
     if ((s.verifiedStudySeconds || 0) < 60) continue;
     const key = toLocalDateKey(s.startedAt);
+    if (!key) continue;
     dayTotals.set(key, (dayTotals.get(key) || 0) + s.verifiedStudySeconds);
   }
 
   const today = new Date();
+  today.setHours(12, 0, 0, 0);
   const todayKey = toLocalDateKey(today);
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
@@ -72,14 +80,15 @@ export function computeLocalStreak(sessions = []) {
 }
 
 export function getLocationStatusText(location, customLocation) {
+  const custom = String(customLocation || '').trim();
   switch (location) {
     case 'Library':
-      return customLocation ? `Currently studying in the Library (${customLocation})` : 'Currently studying in the Library';
+      return custom ? `Currently studying in the Library (${custom})` : 'Currently studying in the Library';
     case 'Hostel / Room':
-      return customLocation ? `Currently studying in their Room (${customLocation})` : 'Currently studying in their Room';
+      return custom ? `Currently studying in their Room (${custom})` : 'Currently studying in their Room';
     case 'Classroom':
-      return customLocation ? `Currently studying in ${customLocation}` : 'Currently studying in a Classroom';
+      return custom ? `Currently studying in ${custom}` : 'Currently studying in a Classroom';
     default:
-      return customLocation ? `Currently studying at ${customLocation}` : 'Currently studying';
+      return custom ? `Currently studying at ${custom}` : 'Currently studying';
   }
 }

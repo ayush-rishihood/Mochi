@@ -26,14 +26,16 @@ export function useStudyAuth() {
   const refreshMe = useCallback(async () => {
     const token = getAuthToken();
     if (!token) {
+      persistUser(null);
       setLoading(false);
       return;
     }
     try {
       const res = await studyApi.getMe();
+      if (!getAuthToken()) return;
       persistUser(res.user);
     } catch (err) {
-      if (err.status === 401) {
+      if (err.status === 401 || err.status === 403 || err.status === 404) {
         setAuthToken('');
         persistUser(null);
       }

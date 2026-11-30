@@ -13,10 +13,19 @@ const DEFAULT_TECHNIQUE = {
   autoTransition: true,
 };
 
+let sharedChimeCtx = null;
+
 function playChime() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return;
+    if (!sharedChimeCtx || sharedChimeCtx.state === 'closed') {
+      sharedChimeCtx = new AudioCtx();
+    }
+    if (sharedChimeCtx.state === 'suspended') {
+      sharedChimeCtx.resume().catch(() => {});
+    }
+    const ctx = sharedChimeCtx;
     const now = ctx.currentTime;
     [523.25, 659.25, 783.99].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -30,6 +39,10 @@ function playChime() {
       gain.connect(ctx.destination);
       osc.start(now + i * 0.12);
       osc.stop(now + i * 0.12 + 0.85);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
     });
   } catch {}
 }
@@ -39,7 +52,14 @@ function loadSavedTimer() {
     const raw = localStorage.getItem(TIMER_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && parsed.status && parsed.status !== 'idle') {
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.status &&
+      parsed.status !== 'idle' &&
+      Array.isArray(parsed.activeSegments) &&
+      Array.isArray(parsed.breaks)
+    ) {
       return parsed;
     }
     return null;
@@ -94,11 +114,18 @@ export function useStudyTimer({ onPresenceChange } = {}) {
     } catch {}
   }, [state]);
 
-  // Tick every 250ms while session is active
+  // Tick every 1000ms while timer is actively running, plus instant catch-up on tab focus
   useEffect(() => {
-    if (state.status === 'idle') return;
-    const interval = setInterval(() => setNowMs(Date.now()), 250);
-    return () => clearInterval(interval);
+    if (state.status !== 'studying' && state.status !== 'break') return;
+    const interval = setInterval(() => setNowMs(Date.now()), 1000);
+    const onVisible = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [state.status]);
 
   // Calculate live elapsed study & break seconds from wall-clock timestamps
@@ -269,6 +296,8 @@ export function useStudyTimer({ onPresenceChange } = {}) {
         phase: 'study',
         phaseStartedAt: now,
         phaseAccumulatedMs: 0,
+        savedStudyPhaseMs: 0,
+        isManualBreak: false,
       };
       presenceCallbackRef.current?.({
         isStudying: true,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CheckCircle2,
   Circle,
@@ -14,8 +14,8 @@ import { formatDurationShort, formatClock } from '../utils/time';
 
 export default function SessionReportModal({
   session,
-  subjects,
-  topics,
+  subjects = [],
+  topics = [],
   onSaveReport,
   onClose,
 }) {
@@ -27,12 +27,35 @@ export default function SessionReportModal({
   const [editingBreaks, setEditingBreaks] = useState(false);
 
   // Topics belonging to this subject
-  const subjectTopics = topics.filter((t) => !subjectId || t.subjectId === subjectId);
+  const subjectTopics = (topics || []).filter((t) => !subjectId || t.subjectId === subjectId);
   const [coveredIds, setCoveredIds] = useState(() => new Set(safeSession.selectedTopicIds || []));
   const [carryForwardIds, setCarryForwardIds] = useState(() => new Set());
   const [newTopicText, setNewTopicText] = useState('');
   const [extraCovered, setExtraCovered] = useState([]);
   const [extraRemaining, setExtraRemaining] = useState([]);
+
+  useEffect(() => {
+    if (!session) return;
+    setSubjectId(session.subjectId || '');
+    setSubjectName(session.subjectName || 'General Study');
+    setNotes(session.notes || '');
+    setBreaks(session.breaks || []);
+    setEditingBreaks(false);
+    setCoveredIds(new Set(session.selectedTopicIds || []));
+    setCarryForwardIds(new Set());
+    setNewTopicText('');
+    setExtraCovered([]);
+    setExtraRemaining([]);
+  }, [session?.id, session?.clientSessionId]);
+
+  useEffect(() => {
+    if (!session) return;
+    const handleKey = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [session, onClose]);
 
   if (!session) return null;
 
@@ -47,20 +70,21 @@ export default function SessionReportModal({
   );
 
   const toggleCovered = (id) => {
+    const willAdd = !coveredIds.has(id);
     setCoveredIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-        setCarryForwardIds((cf) => {
-          const ncf = new Set(cf);
-          ncf.delete(id);
-          return ncf;
-        });
-      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
+    if (willAdd) {
+      setCarryForwardIds((cf) => {
+        if (!cf.has(id)) return cf;
+        const ncf = new Set(cf);
+        ncf.delete(id);
+        return ncf;
+      });
+    }
   };
 
   const toggleCarryForward = (id) => {
@@ -244,12 +268,14 @@ export default function SessionReportModal({
             onChange={(e) => {
               const id = e.target.value;
               setSubjectId(id);
-              const found = subjects.find((s) => s.id === id);
-              if (found) setSubjectName(found.name);
+              const found = (subjects || []).find((s) => s.id === id);
+              setSubjectName(found ? found.name : 'General Study');
+              setCoveredIds(new Set());
+              setCarryForwardIds(new Set());
             }}
             className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border)] text-sm text-[var(--text-primary)]"
           >
-            <option value="">{subjectName || 'General Study'}</option>
+            <option value="">General Study</option>
             {subjects.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}

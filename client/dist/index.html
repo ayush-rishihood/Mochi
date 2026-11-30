@@ -3,7 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#8b263e" />
+    <meta name="description" content="Mochi — A focused social study timer, Pomodoro accountability tracker, and study community." />
+    <meta property="og:title" content="Mochi — Social Study & Accountability" />
+    <meta property="og:description" content="Study together with live focus rooms, verified Pomodoro tracking, and accountability communities." />
+    <meta property="og:type" content="website" />
+    <script>
+      try {
+        var t = localStorage.getItem('mochi_theme');
+        if (t === 'crimson' || t === 'sakura') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (e) {}
+    </script>
     <link rel="icon" type="image/svg+xml" href="/icons/icon-192.svg" />
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -13,10 +26,15 @@
       rel="stylesheet"
     />
     <title>Mochi — Social Study &amp; Accountability</title>
-    <script type="module" crossorigin src="/assets/index-Dtu2rMoa.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CDgsKCbt.css">
+    <script type="module" crossorigin src="/assets/index-Bw_WtEUV.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-JgTS2htE.css">
   <link rel="manifest" href="/manifest.webmanifest"></head>
   <body class="min-h-screen antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--accent)]">
     <div id="root"></div>
+    <noscript>
+      <div style="padding:2rem;text-align:center;font-family:sans-serif;">
+        Mochi requires JavaScript to run the study timer and live accountability features.
+      </div>
+    </noscript>
   </body>
 </html>

@@ -231,16 +231,18 @@ class StudyAudioEngine {
   }
 
   setTrackVolume(id, volume) {
+    const safeVol = Number.isFinite(Number(volume)) ? Math.max(0, Math.min(1, Number(volume))) : 0.5;
     const track = this.activeTracks.get(id);
     if (track && this.ctx) {
-      track.gainNode.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.05);
+      track.gainNode.gain.setTargetAtTime(safeVol, this.ctx.currentTime, 0.05);
     }
   }
 
   setMasterVolume(volume) {
-    this.masterVolume = volume;
+    const safeVol = Number.isFinite(Number(volume)) ? Math.max(0, Math.min(1, Number(volume))) : 0.65;
+    this.masterVolume = safeVol;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(safeVol, this.ctx.currentTime, 0.05);
     }
   }
 

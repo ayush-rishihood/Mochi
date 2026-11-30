@@ -72,14 +72,18 @@ function PiPContent({
   const totalStudying = presence?.totalStudying || 0;
 
   const handleFinish = async () => {
-    await onFinishSession?.();
-    onExpandToMain?.();
+    try {
+      await onFinishSession?.();
+      onExpandToMain?.();
+    } catch {}
   };
+
+  const isDocWindow = pipMode === 'document';
 
   return (
     <div
       className={`${
-        pipMode === 'document'
+        isDocWindow
           ? 'min-h-screen w-full p-3.5 flex flex-col justify-between bg-[var(--bg-base)]'
           : 'w-full rounded-3xl surface-elevated p-4 shadow-2xl border border-[var(--border-strong)]'
       } text-[var(--text-primary)] select-none transition-all duration-200`}
@@ -136,7 +140,7 @@ function PiPContent({
 
       {/* Timer & Status */}
       <div className="py-3 flex items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <div className="font-mono-timer text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] leading-none">
             {displayTime}
           </div>
@@ -304,7 +308,7 @@ export default function StudyPiPWindow({
 
   const content = (
     <PiPContent
-      pipMode={pipMode}
+      pipMode={pipMode === 'document' && pipContainer ? 'document' : 'fallback'}
       isCompact={isCompact}
       timer={timer}
       presence={presence}

@@ -193,8 +193,10 @@ router.get('/leaderboard', optionalAuth, async (req, res, next) => {
     const prevStartMs = prevStart.getTime();
     const prevEndMs = prevEnd.getTime();
 
+    const blockedIds = selfId ? getBlockedSet(data, selfId) : new Set();
     const eligibleUsers = data.users.filter((u) => {
       if (u.id === selfId) return true;
+      if (blockedIds.has(u.id)) return false;
       if (u.privacy?.onLeaderboard === false) return false;
       if (scope === 'friends') return friendIds.has(u.id);
       return true;
@@ -239,7 +241,7 @@ router.get('/leaderboard', optionalAuth, async (req, res, next) => {
           isSelf: u.id === selfId,
           isDemoSeed: !!u.isDemoSeed,
           isStudyingNow: !!(presence?.isStudying && (u.privacy?.showLiveStatus !== false || u.id === selfId)),
-          liveLocation: presence?.isStudying ? presence.location : null,
+          liveLocation: presence?.isStudying && (u.privacy?.showLiveStatus !== false || u.id === selfId) ? presence.location : null,
           verifiedSeconds: periodSeconds,
           streak,
           prevRank: prevRankMap.get(u.id) || null,
@@ -328,6 +330,10 @@ router.get('/users/:id', optionalAuth, async (req, res, next) => {
     const data = await loadSocialData(selfId);
     const target = data.users.find((u) => u.id === req.params.id);
     if (!target) return res.status(404).json({ error: 'Student not found' });
+    const blockedIds = selfId ? getBlockedSet(data, selfId) : new Set();
+    if (blockedIds.has(target.id)) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
 
     const friendIds = getUserFriendIds(data, selfId);
     const stats = computeUserStats(target.id, data.sessions);
@@ -361,8 +367,8 @@ router.get('/users/:id', optionalAuth, async (req, res, next) => {
         relationship,
         requestId,
         isStudyingNow: !!(presence?.isStudying && (target.privacy?.showLiveStatus !== false || target.id === selfId)),
-        liveLocation: presence?.isStudying ? presence.location : null,
-        liveSubject: target.privacy?.showSubject !== false && presence?.isStudying ? presence.subjectName : null,
+        liveLocation: presence?.isStudying && (target.privacy?.showLiveStatus !== false || target.id === selfId) ? presence.location : null,
+        liveSubject: target.privacy?.showSubject !== false && presence?.isStudying && (target.privacy?.showLiveStatus !== false || target.id === selfId) ? presence.subjectName : null,
       },
     });
   } catch (err) {
@@ -384,12 +390,13 @@ router.get('/friends', requireAuth, async (req, res, next) => {
         if (!u) return null;
         const stats = computeUserStats(u.id, data.sessions);
         const presence = data.livePresence[u.id];
+        const showLive = !!(presence?.isStudying && u.privacy?.showLiveStatus !== false);
         return {
           ...sanitizePublicUser(u, stats),
-          isStudyingNow: !!(presence?.isStudying && u.privacy?.showLiveStatus !== false),
-          isOnBreak: !!presence?.isOnBreak,
-          liveLocation: presence?.isStudying ? presence.location : null,
-          liveSubject: u.privacy?.showSubject !== false && presence?.isStudying ? presence.subjectName : null,
+          isStudyingNow: showLive,
+          isOnBreak: showLive ? !!presence?.isOnBreak : false,
+          liveLocation: showLive ? presence.location : null,
+          liveSubject: showLive && u.privacy?.showSubject !== false ? presence.subjectName : null,
         };
       })
       .filter(Boolean);
@@ -431,7 +438,10 @@ router.post('/friends/request', requireAuth, async (req, res, next) => {
     const { recipientId } = req.body || {};
     const selfId = req.user.userId;
 
-    if (!recipientId || recipientId === selfId) {
+    if (!recipientId) {
+      return res.status(400).json({ error: 'Recipient user ID is required' });
+    }
+    if (recipientId === selfId) {
       return res.status(400).json({ error: 'Cannot send friend request to yourself' });
     }
 

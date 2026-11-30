@@ -8,7 +8,7 @@ import {
   AVATAR_IDS,
 } from '../services/studyDb.js';
 import { signToken, requireAuth } from '../middleware/auth.js';
-import { validateProfilePatch } from '../services/validation.js';
+import { validateProfilePatch, sanitizeAvatarUrl } from '../services/validation.js';
 import { cloudStore } from '../services/cloudStore.js';
 import { getSupabaseBaseUrl, isSupabaseConfigured } from '../services/supabaseClient.js';
 
@@ -49,20 +49,26 @@ function buildDefaultTechniques(userId) {
 
 async function verifyGoogleIdToken(idToken) {
   if (
-    (process.env.NODE_ENV === 'test' || process.env.ALLOW_TEST_GOOGLE_AUTH === 'true') &&
+    (process.env.NODE_ENV === 'test' ||
+      (process.env.NODE_ENV !== 'production' && process.env.ALLOW_TEST_GOOGLE_AUTH === 'true')) &&
     typeof idToken === 'string' &&
     idToken.startsWith('test_google:')
   ) {
     const raw = idToken.slice('test_google:'.length);
-    const parsed = JSON.parse(raw);
-    if (!parsed.sub || !parsed.email) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Invalid test Google token payload');
+    }
+    if (!parsed?.sub || !parsed?.email) {
       throw new Error('Invalid test Google token payload');
     }
     return {
       sub: String(parsed.sub),
       email: String(parsed.email).toLowerCase(),
       name: String(parsed.name || parsed.email.split('@')[0]),
-      picture: parsed.picture || '',
+      picture: sanitizeAvatarUrl(parsed.picture),
     };
   }
 
@@ -78,6 +84,9 @@ async function verifyGoogleIdToken(idToken) {
   if (expectedClientId && info.aud !== expectedClientId) {
     throw new Error('Google token audience mismatch');
   }
+  if (info.email_verified === false || info.email_verified === 'false') {
+    throw new Error('Google email address is not verified');
+  }
   if (!info.sub || !info.email) {
     throw new Error('Incomplete Google profile returned');
   }
@@ -85,7 +94,7 @@ async function verifyGoogleIdToken(idToken) {
     sub: String(info.sub),
     email: String(info.email).toLowerCase(),
     name: String(info.name || info.email.split('@')[0]),
-    picture: info.picture || '',
+    picture: sanitizeAvatarUrl(info.picture),
   };
 }
 

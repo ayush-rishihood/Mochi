@@ -27,6 +27,23 @@ export function validateRegisterInput(body = {}) {
   };
 }
 
+export function sanitizeAvatarUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/avatars/') || raw.startsWith('/icons/')) {
+    return raw.slice(0, 300);
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return raw.slice(0, 500);
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function validateProfilePatch(body = {}) {
   const allowed = [
     'displayName',
@@ -51,20 +68,51 @@ export function validateProfilePatch(body = {}) {
   if (updates.bio !== undefined) {
     updates.bio = String(updates.bio).slice(0, 500);
   }
+  if (updates.avatarUrl !== undefined) {
+    const safeUrl = sanitizeAvatarUrl(updates.avatarUrl);
+    if (safeUrl) {
+      updates.avatarUrl = safeUrl;
+    } else {
+      delete updates.avatarUrl;
+    }
+  }
+  if (updates.preferredLocation !== undefined) {
+    updates.preferredLocation = String(updates.preferredLocation).trim().slice(0, 60) || 'Library';
+  }
   if (updates.dailyGoalMinutes !== undefined) {
-    updates.dailyGoalMinutes = Math.max(15, Math.min(960, Number(updates.dailyGoalMinutes) || 180));
+    const num = Number(updates.dailyGoalMinutes);
+    updates.dailyGoalMinutes = Number.isFinite(num)
+      ? Math.max(15, Math.min(960, Math.round(num)))
+      : 180;
   }
   if (updates.weeklyGoalMinutes !== undefined) {
-    updates.weeklyGoalMinutes = Math.max(60, Math.min(6720, Number(updates.weeklyGoalMinutes) || 1260));
+    const num = Number(updates.weeklyGoalMinutes);
+    updates.weeklyGoalMinutes = Number.isFinite(num)
+      ? Math.max(60, Math.min(6720, Math.round(num)))
+      : 1260;
   }
-  if (updates.theme && !['sakura', 'crimson'].includes(updates.theme)) {
+  if (updates.theme !== undefined && !['sakura', 'crimson'].includes(updates.theme)) {
     delete updates.theme;
   }
-  if (updates.defaultTimerMode && !['stopwatch', 'countdown', 'pomodoro'].includes(updates.defaultTimerMode)) {
+  if (updates.defaultTimerMode !== undefined && !['stopwatch', 'countdown', 'pomodoro'].includes(updates.defaultTimerMode)) {
     delete updates.defaultTimerMode;
   }
+  if (updates.privacy !== undefined) {
+    if (updates.privacy && typeof updates.privacy === 'object' && !Array.isArray(updates.privacy)) {
+      updates.privacy = {
+        showLiveStatus: updates.privacy.showLiveStatus !== false,
+        showSubject: updates.privacy.showSubject !== false,
+        onLeaderboard: updates.privacy.onLeaderboard !== false,
+      };
+    } else {
+      delete updates.privacy;
+    }
+  }
   if (updates.soundMasterVolume !== undefined) {
-    updates.soundMasterVolume = Math.max(0, Math.min(1, Number(updates.soundMasterVolume) ?? 0.65));
+    const num = Number(updates.soundMasterVolume);
+    updates.soundMasterVolume = Number.isFinite(num)
+      ? Math.max(0, Math.min(1, num))
+      : 0.65;
   }
   if (updates.notificationsEnabled !== undefined) {
     updates.notificationsEnabled = !!updates.notificationsEnabled;

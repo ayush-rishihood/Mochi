@@ -11,7 +11,22 @@ export const JAPANESE_AVATARS = [
   { id: 'avatar-10', name: 'Crescent Moon', url: '/avatars/avatar-10.svg' },
 ];
 
+export function sanitizeAvatarSrc(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('/avatars/') || raw.startsWith('/icons/')) return raw;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return raw;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function getAvatarUrl(avatarId, fallbackUrl = '') {
   const found = JAPANESE_AVATARS.find((a) => a.id === avatarId);
-  return found ? found.url : fallbackUrl || JAPANESE_AVATARS[0].url;
+  if (found) return found.url;
+  const safe = sanitizeAvatarSrc(fallbackUrl);
+  return safe || JAPANESE_AVATARS[0].url;
 }

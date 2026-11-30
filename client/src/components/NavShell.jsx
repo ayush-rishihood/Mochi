@@ -47,12 +47,13 @@ export default function NavShell({
   pwa,
   children,
 }) {
-  const isSessionActive = timerState.status !== 'idle';
+  const isSessionActive = timerState?.status && timerState.status !== 'idle';
+  const badgeText = socialBadge > 99 ? '99+' : `+${socialBadge}`;
 
   return (
     <div className="relative z-10 min-h-screen flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 lg:w-68 flex-col justify-between p-4 border-r border-[var(--border)] bg-[var(--bg-card)] backdrop-blur-xl sticky top-0 h-screen shrink-0">
+      <aside className="hidden md:flex md:w-64 lg:w-72 flex-col justify-between p-4 border-r border-[var(--border)] bg-[var(--bg-card)] backdrop-blur-xl sticky top-0 h-screen overflow-y-auto shrink-0">
         <div className="space-y-6">
           {/* Brand */}
           <div className="flex items-center justify-between px-2 pt-1">
@@ -99,7 +100,7 @@ export default function NavShell({
                   </span>
                 </div>
                 <div className="text-xs font-medium text-[var(--text-primary)] mt-1 truncate">
-                  {timerState.subjectName} • {timerState.location}
+                  {[timerState?.subjectName, timerState?.location].filter(Boolean).join(' • ') || 'Study Session'}
                 </div>
               </button>
               {onOpenPiP && pipMode === 'closed' && (
@@ -133,7 +134,7 @@ export default function NavShell({
                   <span className="flex-1 text-left">{item.label}</span>
                   {item.id === 'social' && socialBadge > 0 && (
                     <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-bold">
-                      +{socialBadge}
+                      {badgeText}
                     </span>
                   )}
                 </button>
@@ -270,22 +271,24 @@ export default function NavShell({
       </div>
 
       {/* Mobile Bottom Nav */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--bg-elevated)]/95 backdrop-blur-xl px-2 py-1.5 flex items-center justify-around">
+      <nav aria-label="Mobile navigation" className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--bg-elevated)]/95 backdrop-blur-xl px-2 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around">
         {NAV_ITEMS.map((item) => {
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
+              type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => onSelectTab(item.id)}
-              className={`relative flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-medium transition ${
+              className={`relative flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition ${
                 active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <item.icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : ''}`} />
               <span>{item.label}</span>
               {item.id === 'social' && socialBadge > 0 && (
-                <span className="absolute top-0.5 right-1 px-1 py-0.2 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[9px] font-bold leading-tight">
-                  +{socialBadge}
+                <span className="absolute top-0.5 right-1 px-1 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[9px] font-bold leading-none">
+                  {badgeText}
                 </span>
               )}
             </button>

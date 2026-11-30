@@ -9,13 +9,20 @@ const router = express.Router();
 const chatClients = new Map(); // userId -> Set<res>
 const rateLimitMap = new Map(); // userId -> number[] timestamps
 
-function checkRateLimit(userId, maxPer30s = 12) {
+function checkRateLimit(bucketKey, maxPer30s = 12) {
   const now = Date.now();
   const windowMs = 30_000;
-  const timestamps = (rateLimitMap.get(userId) || []).filter((t) => now - t < windowMs);
+  if (rateLimitMap.size > 500) {
+    for (const [k, ts] of rateLimitMap.entries()) {
+      const fresh = ts.filter((t) => now - t < windowMs);
+      if (fresh.length === 0) rateLimitMap.delete(k);
+      else rateLimitMap.set(k, fresh);
+    }
+  }
+  const timestamps = (rateLimitMap.get(bucketKey) || []).filter((t) => now - t < windowMs);
   if (timestamps.length >= maxPer30s) return false;
   timestamps.push(now);
-  rateLimitMap.set(userId, timestamps);
+  rateLimitMap.set(bucketKey, timestamps);
   return true;
 }
 
@@ -34,9 +41,12 @@ async function broadcastToUser(userId, event, data) {
   await broadcastRealtime(`user:${userId}`, event, data);
 }
 
-export async function broadcastCommunity(event, data) {
+export async function broadcastCommunity(event, data, memberUserIds = null, isPublic = true) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const set of chatClients.values()) {
+  const memberSet = memberUserIds ? new Set(memberUserIds) : null;
+
+  for (const [uid, set] of chatClients.entries()) {
+    if (memberSet && !memberSet.has(uid)) continue;
     for (const res of set) {
       try {
         res.write(payload);
@@ -45,7 +55,14 @@ export async function broadcastCommunity(event, data) {
       }
     }
   }
-  await broadcastRealtime('community:global', event, data);
+
+  if (isPublic) {
+    await broadcastRealtime('community:global', event, data);
+  } else if (memberSet) {
+    await Promise.all(
+      [...memberSet].map((uid) => broadcastRealtime(`user:${uid}`, event, data))
+    );
+  }
 }
 
 function isBlockedBetween(db, userA, userB) {
@@ -200,12 +217,15 @@ router.post('/conversations/:friendId/messages', requireAuth, async (req, res, n
   try {
     const selfId = req.user.userId;
     const friendId = req.params.friendId;
+    if (!friendId || friendId === selfId) {
+      return res.status(400).json({ error: 'Invalid recipient' });
+    }
     const body = String(req.body?.body || '').trim();
 
     if (!body || body.length > 1000) {
       return res.status(400).json({ error: 'Message must be 1–1000 characters' });
     }
-    if (!checkRateLimit(selfId)) {
+    if (!checkRateLimit(`${selfId}:pm`, 12)) {
       return res.status(429).json({ error: 'Too many messages. Please slow down.' });
     }
 
